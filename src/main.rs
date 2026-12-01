@@ -71,6 +71,7 @@ fn serve() -> Result<()> {
         input: Arc::new(MacInput::new().map_err(|e| format!("cannot start: {e}"))?),
         overlay: Arc::new(MacOverlay),
         pause: Arc::new(pause),
+        consent: Arc::new(MacConsent),
     };
     let session = Session::new(ports, (run + 1) * 1000);
     let server = mcp::Server::new(Arc::new(MacPermissions), session, config_path);
@@ -91,9 +92,9 @@ fn allow(bundle_id: &str) -> Result<()> {
     match allow::allow(&mut config, bundle_id, &MacConsent)? {
         Outcome::AlreadyAllowed => println!("{bundle_id} is already allowed"),
         Outcome::Declined => return Err(format!("{bundle_id} was not allowed: the confirmation dialog was declined or not answered").into()),
-        Outcome::Added => {
+        Outcome::Added(level) => {
             config::save(&path, &config)?;
-            println!("{bundle_id} allowed ({})", path.display());
+            println!("{bundle_id} allowed, visibility level \"{}\" ({})", level.as_str(), path.display());
         }
     }
     Ok(())

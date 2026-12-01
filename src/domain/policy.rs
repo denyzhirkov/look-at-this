@@ -1,4 +1,9 @@
-//! Which applications the agent may see and control.
+//! Which applications the agent may see and control, and how much of them.
+
+use std::collections::HashMap;
+
+use crate::config::Config;
+use crate::domain::visibility::{self, Visibility};
 
 /// Apps the agent must never control, even if the user allowlists them.
 ///
@@ -47,12 +52,14 @@ pub enum Access {
 
 pub struct AccessPolicy {
     allowed: Vec<String>,
+    visibility: HashMap<String, Visibility>,
 }
 
 impl AccessPolicy {
-    pub fn new<'a>(allowed_apps: impl IntoIterator<Item = &'a String>) -> Self {
+    pub fn new(config: &Config) -> Self {
         Self {
-            allowed: allowed_apps.into_iter().map(|id| normalize(id)).collect(),
+            allowed: config.allowed_apps.iter().map(|id| normalize(id)).collect(),
+            visibility: config.visibility.iter().map(|(id, v)| (normalize(id), *v)).collect(),
         }
     }
 
@@ -67,19 +74,35 @@ impl AccessPolicy {
             Access::NotAllowed
         }
     }
+
+    /// The user's entry for the app, else the default for its kind.
+    pub fn visibility(&self, bundle_id: &str) -> Visibility {
+        let id = normalize(bundle_id);
+        self.visibility.get(&id).copied().unwrap_or(Visibility {
+            level: visibility::default_level(&id),
+            ..Visibility::default()
+        })
+    }
 }
 
-fn normalize(bundle_id: &str) -> String {
+pub(crate) fn normalize(bundle_id: &str) -> String {
     bundle_id.trim().to_lowercase()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::visibility::{Insets, Level};
 
     fn policy(ids: &[&str]) -> AccessPolicy {
-        let owned: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
-        AccessPolicy::new(&owned)
+        AccessPolicy::new(&Config { allowed_apps: ids.iter().map(|s| s.to_string()).collect(), ..Config::default() })
+    }
+
+    fn with_visibility(entries: &[(&str, Visibility)]) -> AccessPolicy {
+        AccessPolicy::new(&Config {
+            visibility: entries.iter().map(|(id, v)| (id.to_string(), *v)).collect(),
+            ..Config::default()
+        })
     }
 
     #[test]
@@ -103,5 +126,24 @@ mod tests {
         assert_eq!(p.check("com.apple.SystemPreferences"), Access::Forbidden);
         assert_eq!(policy(&[]).check("com.googlecode.iterm2"), Access::Forbidden);
         assert_eq!(policy(&[]).check("com.jetbrains.intellij"), Access::Forbidden);
+    }
+
+    #[test]
+    fn explicit_visibility_entry_wins_regardless_of_case() {
+        let figma = Visibility { level: Level::Title, insets: Insets { top: 0.1, ..Insets::default() } };
+        let p = with_visibility(&[("com.figma.Desktop", figma)]);
+        assert_eq!(p.visibility("COM.FIGMA.DESKTOP "), figma);
+    }
+
+    #[test]
+    fn browsers_show_only_content_unless_the_user_says_full() {
+        assert_eq!(policy(&[]).visibility("com.google.Chrome").level, Level::Content);
+        let p = with_visibility(&[("com.google.chrome", Visibility::default())]);
+        assert_eq!(p.visibility("com.google.Chrome"), Visibility::default());
+    }
+
+    #[test]
+    fn other_apps_are_fully_visible_by_default() {
+        assert_eq!(policy(&["com.apple.TextEdit"]).visibility("com.apple.TextEdit"), Visibility::default());
     }
 }

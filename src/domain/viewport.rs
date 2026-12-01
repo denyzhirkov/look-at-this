@@ -30,7 +30,13 @@ impl Viewport {
     pub fn window_point(self, x: f64, y: f64) -> Option<(f64, f64)> {
         let (width, height) = self.image_size();
         let inside = (0.0..f64::from(width)).contains(&x) && (0.0..f64::from(height)).contains(&y);
-        inside.then(|| (self.region.x + x / self.scale, self.region.y + y / self.scale))
+        inside.then(|| self.to_window(x, y))
+    }
+
+    /// Converts an image pixel to a window-relative point, inside the image
+    /// or not.
+    pub fn to_window(self, x: f64, y: f64) -> (f64, f64) {
+        (self.region.x + x / self.scale, self.region.y + y / self.scale)
     }
 
     /// Converts a window-relative rectangle to image pixels.
@@ -46,10 +52,15 @@ impl Viewport {
 
 /// The part of `rect` inside a `width` x `height` window, if any.
 pub fn clamp_to_window(rect: Rect, width: f64, height: f64) -> Option<Rect> {
-    let left = rect.x.max(0.0);
-    let top = rect.y.max(0.0);
-    let right = (rect.x + rect.width).min(width);
-    let bottom = (rect.y + rect.height).min(height);
+    intersect(rect, Rect { x: 0.0, y: 0.0, width, height })
+}
+
+/// The overlap of two rectangles, if they overlap at all.
+pub fn intersect(a: Rect, b: Rect) -> Option<Rect> {
+    let left = a.x.max(b.x);
+    let top = a.y.max(b.y);
+    let right = (a.x + a.width).min(b.x + b.width);
+    let bottom = (a.y + a.height).min(b.y + b.height);
     (right > left && bottom > top)
         .then_some(Rect { x: left, y: top, width: right - left, height: bottom - top })
 }
@@ -84,6 +95,13 @@ mod tests {
         assert_eq!(v.window_point(100.0, 50.0), Some((200.0, 100.0)));
         assert_eq!(v.window_point(1000.0, 50.0), None, "one past the right edge");
         assert_eq!(v.window_point(-1.0, 50.0), None);
+    }
+
+    #[test]
+    fn a_pixel_past_the_image_maps_on_through_its_origin() {
+        let v = Viewport::fit(rect(400.0, 22.0, 1600.0, 978.0), 1.0, 800);
+        assert_eq!(v.to_window(-100.0, -5.0), (200.0, 12.0));
+        assert_eq!(v.to_window(100.0, 50.0), (600.0, 122.0));
     }
 
     #[test]

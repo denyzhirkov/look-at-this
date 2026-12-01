@@ -391,10 +391,33 @@ pub trait Pause: Send + Sync {
     fn is_paused(&self) -> bool;
 }
 
+/// The user's answer to a request to allow an app.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Grant {
+    /// They said no, or did not answer.
+    Declined,
+    /// Agents may see all of the app.
+    Full,
+    /// Agents may see the app's content but not its window titles, tabs or
+    /// address bar.
+    ContentOnly,
+}
+
 /// Asking the user, outside the agent's reach, to approve a change of access.
 pub trait Consent {
     /// Shows the user a system dialog asking whether agents may see and
-    /// control the app with this bundle id. `Ok(false)` if they decline or
-    /// do not answer; an error if no dialog can be shown.
-    fn confirm_allow(&self, bundle_id: &str) -> PortResult<bool>;
+    /// control the app with this bundle id, and how much of it. An error if
+    /// no dialog can be shown.
+    fn confirm_allow(&self, bundle_id: &str) -> PortResult<Grant>;
+}
+
+/// Asking the user, outside the agent's reach, whether agents may act on the
+/// parts of an app's windows the user hides from them.
+pub trait HiddenActionConsent: Send + Sync {
+    /// Shows the user a system dialog asking whether agents may act, without
+    /// seeing them, on the hidden parts of the app with this bundle id, and
+    /// with `menus`, use its menus, which show what it hides; true only if
+    /// they allow it. Blocks until they answer or the dialog times out,
+    /// which counts as no. An error if no dialog can be shown.
+    fn confirm_hidden_action(&self, app_name: &str, bundle_id: &str, menus: bool) -> PortResult<bool>;
 }

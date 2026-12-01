@@ -67,7 +67,8 @@ struct ObserveParams {
     /// Print only controls that can be acted on: buttons, checkboxes, text
     /// fields, pop-ups, sliders, links, menu items and the like (default false).
     interactive: Option<bool>,
-    /// Do not print elements nested deeper than this; 0 is the window alone.
+    /// Do not print elements nested deeper than this; 0 is the top element
+    /// alone: the window, or the page when only page content can be seen.
     max_depth: Option<usize>,
 }
 
@@ -261,7 +262,8 @@ impl Server {
                        Stage Manager thumbnail is shown, because its app is in the background), \
                        `off-screen` (minimised, its app hidden, or on another Space). A thumbnail \
                        or off-screen window must be brought forward with activate before observe \
-                       or any action works on it."
+                       or any action works on it. For some apps the user hides window titles, \
+                       which are then listed as \"(title hidden)\"."
     )]
     fn list_windows(&self) -> CallToolResult {
         let windows = match self.policy().and_then(|p| self.session.list_windows(&p).map_err(|e| e.to_string())) {
@@ -288,10 +290,14 @@ impl Server {
         description = "Look at a window: its element tree and/or a screenshot. Each tree line is \
                        `e<N> role \"label\" =\"value\" [x,y WxH]`; coordinates are pixels of the \
                        window screenshot. Refs (e<N>) are valid until the next observe that \
-                       returns a tree or the next wait_for, whatever its outcome. To keep the tree short, print only part of it with `find` \
+                       returns a tree or the next wait_for, whatever its outcome; for a window the \
+                       user partly hides, a screenshot-only observe may retire them too. To keep the tree short, print only part of it with `find` \
                        (text in label or value), `role`, `interactive` (controls only) and \
-                       `max_depth`; matches are listed without their parents, and refs of hidden \
-                       elements still work."
+                       `max_depth`; matches are listed without their parents, and refs of elements \
+                       the filter leaves out still work. For some apps the user hides a window's title, \
+                       everything but the page content, or strips of the window: what the user \
+                       hides is absent from both the tree and the screenshot, which then shows only the \
+                       visible part. Do not try to work around this."
     )]
     fn observe(&self, Parameters(params): Parameters<ObserveParams>) -> CallToolResult {
         let request = ObserveRequest {
@@ -359,9 +365,12 @@ impl Server {
     #[tool(
         description = "Click an element (by ref) or a screenshot pixel in a window. Tries \
                        accessibility first, which does not move the user's pointer; the result \
-                       says how the click was delivered. Observe again afterwards to see the effect."
+                       says how the click was delivered. Observe again afterwards to see the effect. \
+                       For a window the user partly hides, clicking a hidden part (x,y outside the \
+                       image) asks the user once per session and is refused if they decline; it \
+                       never reveals that part."
     )]
-    fn click(&self, Parameters(p): Parameters<ClickParams>) -> CallToolResult {
+    async fn click(&self, Parameters(p): Parameters<ClickParams>, context: RequestContext<RoleServer>) -> CallToolResult {
         let at = match target(p.reference, p.x, p.y) {
             Ok(Some(at)) => at,
             Ok(None) => return failure("click needs `ref`, or `x` and `y`".to_string()),
@@ -371,9 +380,10 @@ impl Server {
             MouseButton::Left => Button::Left,
             MouseButton::Right => Button::Right,
         };
-        self.act(|session, policy| {
-            session.click(policy, p.window_id, &at, button, p.double.unwrap_or(false), mode(p.mode))
+        self.act_blocking(context, move |session, policy, cancelled| {
+            session.click(policy, p.window_id, &at, button, p.double.unwrap_or(false), mode(p.mode), cancelled)
         })
+        .await
     }
 
     #[tool(
@@ -417,10 +427,15 @@ impl Server {
                        disabled, submenu that apply; a path ending at an item presses it. A press \
                        acts on the app's main window, so window_id must be that window (call \
                        activate first). A title containing \">\" cannot be named. The Apple and \
-                       Services menus are never available."
+                       Services menus are never available. For an app whose window titles the user \
+                       hides, any use of the menus, which list window and page titles, asks the \
+                       user once per session and is refused if they decline."
     )]
-    fn menu(&self, Parameters(p): Parameters<MenuParams>) -> CallToolResult {
-        self.act(|session, policy| session.menu(policy, p.window_id, p.path.as_deref()))
+    async fn menu(&self, Parameters(p): Parameters<MenuParams>, context: RequestContext<RoleServer>) -> CallToolResult {
+        self.act_blocking(context, move |session, policy, cancelled| {
+            session.menu(policy, p.window_id, p.path.as_deref(), cancelled)
+        })
+        .await
     }
 
     #[tool(
@@ -434,9 +449,12 @@ impl Server {
 
     #[tool(
         description = "Scroll in a window by lines, over an element, a screenshot pixel, or the \
-                       middle of the window. Uses the real pointer and brings the app to the front."
+                       middle of the window. Uses the real pointer and brings the app to the front. \
+                       For a window the user partly hides, scrolling over a hidden part (x,y outside \
+                       the image) asks the user once per session and is refused if they decline; it \
+                       never reveals that part."
     )]
-    fn scroll(&self, Parameters(p): Parameters<ScrollParams>) -> CallToolResult {
+    async fn scroll(&self, Parameters(p): Parameters<ScrollParams>, context: RequestContext<RoleServer>) -> CallToolResult {
         let at = match target(p.reference, p.x, p.y) {
             Ok(at) => at,
             Err(message) => return failure(message),
@@ -445,7 +463,10 @@ impl Server {
         if (dx, dy) == (0, 0) {
             return failure("scroll needs a non-zero `dy` or `dx`".to_string());
         }
-        self.act(|session, policy| session.scroll(policy, p.window_id, at.as_ref(), dx, dy))
+        self.act_blocking(context, move |session, policy, cancelled| {
+            session.scroll(policy, p.window_id, at.as_ref(), dx, dy, cancelled)
+        })
+        .await
     }
 
     #[tool(
@@ -455,14 +476,17 @@ impl Server {
                        reorder items. Brings the app to the front; takes about 1.1 s. If the \
                        window stops being on top along the way, or the user moves the mouse, the \
                        drag is cancelled and the result says where the button was released. \
-                       Observe again afterwards to see the effect."
+                       Observe again afterwards to see the effect. For a window the user partly \
+                       hides, an end on a hidden part (x,y outside the image) asks the user once per \
+                       session and is refused if they decline; it never reveals that part."
     )]
-    fn drag(&self, Parameters(p): Parameters<DragParams>) -> CallToolResult {
-        self.act(|session, policy| {
+    async fn drag(&self, Parameters(p): Parameters<DragParams>, context: RequestContext<RoleServer>) -> CallToolResult {
+        self.act_blocking(context, move |session, policy, cancelled| {
             let from = drag_end("from", p.from_ref, p.from_x, p.from_y)?;
             let to = drag_end("to", p.to_ref, p.to_x, p.to_y)?;
-            session.drag(policy, p.window_id, &from, &to)
+            session.drag(policy, p.window_id, &from, &to, cancelled)
         })
+        .await
     }
 
     /// Runs an action under the current policy and reports how it went.
@@ -476,10 +500,35 @@ impl Server {
         }
     }
 
+    /// Like [`Server::act`], on a blocking thread: the action may wait up to
+    /// two minutes for the user to answer a dialog, and rmcp calls tool
+    /// handlers on the runtime's worker threads, which other requests need.
+    /// The action is told whether the client has cancelled the request:
+    /// rmcp does not drop the handler then, it only cancels its token.
+    async fn act_blocking(
+        &self,
+        context: RequestContext<RoleServer>,
+        action: impl FnOnce(&Session, &AccessPolicy, &dyn Fn() -> bool) -> Result<String, crate::domain::session::Error>
+        + Send
+        + 'static,
+    ) -> CallToolResult {
+        let policy = match self.policy() {
+            Ok(policy) => policy,
+            Err(message) => return failure(message),
+        };
+        let session = self.session.clone();
+        let cancel = context.ct;
+        match tokio::task::spawn_blocking(move || action(&session, &policy, &|| cancel.is_cancelled())).await {
+            Ok(Ok(done)) => text(done),
+            Ok(Err(error)) => failure(error.to_string()),
+            Err(error) => failure(format!("the action stopped unexpectedly: {error}")),
+        }
+    }
+
     /// Re-read on every call so `look-at-this allow` applies without a restart.
     fn policy(&self) -> Result<AccessPolicy, String> {
         let config = config::load(&self.config_path).map_err(|e| format!("config is unreadable: {e}"))?;
-        Ok(AccessPolicy::new(&config.allowed_apps))
+        Ok(AccessPolicy::new(&config))
     }
 }
 

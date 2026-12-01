@@ -2,7 +2,9 @@
 
 use std::fmt::{self, Write};
 
+use crate::domain::redact::NoImage;
 use crate::domain::viewport::Viewport;
+use crate::domain::visibility::Visibility;
 use crate::ports::{ElementHandle, Rect, UiNode};
 
 const MAX_TEXT_CHARS: usize = 80;
@@ -35,6 +37,18 @@ pub struct Snapshot {
     /// The process the elements belong to: window ids can be reused.
     pub pid: i32,
     pub elements: Vec<Element>,
+    pub shown: Shown,
+}
+
+/// What the agent was let see of the window when a snapshot was read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown {
+    /// What the tree was redacted for. Refs read under another visibility
+    /// could reach what is hidden now.
+    pub visibility: Visibility,
+    /// The visible region in window-relative points, or why no image of the
+    /// window may be shown.
+    pub region: Result<Rect, NoImage>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -47,10 +61,10 @@ pub enum RefError {
 impl Snapshot {
     /// Flattens the tree, numbering elements from `first_id`. Unlabelled
     /// containers are dropped and their children take their place.
-    pub fn build(window_id: u32, pid: i32, window_origin: (f64, f64), root: UiNode, first_id: u64) -> Self {
+    pub fn build(window_id: u32, pid: i32, window_origin: (f64, f64), root: UiNode, first_id: u64, shown: Shown) -> Self {
         let mut elements = Vec::new();
         flatten(root, 0, window_origin, first_id, &mut elements);
-        Self { window_id, pid, elements }
+        Self { window_id, pid, elements, shown }
     }
 
     pub fn resolve(&self, window_id: u32, pid: i32, reference: &str) -> Result<&Element, RefError> {
@@ -116,7 +130,7 @@ impl Snapshot {
 
 /// Rendered roles of the controls an agent can act on. Tabs are radio
 /// buttons to accessibility, and search and password fields are text fields.
-const INTERACTIVE_ROLES: &[&str] = &[
+pub(crate) const INTERACTIVE_ROLES: &[&str] = &[
     "button",
     "checkbox",
     "radiobutton",
@@ -146,7 +160,8 @@ pub struct Filter {
 impl Filter {
     /// `find` is looked for in the label or value, `role` must equal the
     /// rendered role; both ignore case, and an empty string counts as absent.
-    /// `max_depth` 0 is the window element alone.
+    /// `max_depth` 0 is the top-most element alone: the window, or the page
+    /// where only page content may be seen.
     pub fn new(find: Option<String>, role: Option<String>, interactive: bool, max_depth: Option<usize>) -> Self {
         let given = |text: Option<String>| text.filter(|t| !t.is_empty()).map(|t| t.to_lowercase());
         Self { find: given(find), role: given(role), interactive, max_depth }
@@ -236,6 +251,11 @@ pub fn one_line(text: &str) -> String {
 mod tests {
     use super::*;
 
+    fn build(origin: (f64, f64), root: UiNode, first_id: u64) -> Snapshot {
+        let shown = Shown { visibility: Visibility::default(), region: Err(NoImage::TitleBarUnknown) };
+        Snapshot::build(1, 9, origin, root, first_id, shown)
+    }
+
     fn node(role: &str, title: &str, children: Vec<UiNode>) -> UiNode {
         UiNode {
             role: role.to_string(),
@@ -259,7 +279,7 @@ mod tests {
 
     #[test]
     fn unlabelled_groups_are_dropped_and_children_hoisted() {
-        let s = Snapshot::build(1, 9, (100.0, 200.0), sample(), 5);
+        let s = build((100.0, 200.0), sample(), 5);
         let viewport = Viewport::fit(Rect { x: 0.0, y: 0.0, width: 400.0, height: 300.0 }, 1.0, 1280);
         assert_eq!(
             s.render(&viewport, &Filter::default()),
@@ -271,7 +291,7 @@ mod tests {
 
     #[test]
     fn refs_resolve_only_within_their_snapshot() {
-        let s = Snapshot::build(1, 9, (100.0, 200.0), sample(), 5);
+        let s = build((100.0, 200.0), sample(), 5);
         let handle = |window, reference| s.resolve(window, 9, reference).map(|e| e.handle);
         assert_eq!(handle(1, "e6"), Ok(42));
         assert_eq!(s.resolve(1, 8, "e6").map(|e| e.handle), Err(RefError::Stale), "another process");
@@ -289,7 +309,7 @@ mod tests {
         let toolbar = node("AXToolbar", "Tools", vec![node("AXButton", "Save", vec![]), node("AXCheckBox", "Bold", vec![])]);
         let root = node("AXWindow", "Doc", vec![toolbar, field, node("AXStaticText", "Ruler", vec![])]);
         let viewport = Viewport::fit(Rect { x: 0.0, y: 0.0, width: 400.0, height: 300.0 }, 1.0, 1280);
-        Snapshot::build(1, 9, (0.0, 0.0), root, 1).render(&viewport, &filter)
+        build((0.0, 0.0), root, 1).render(&viewport, &filter)
     }
 
     fn filter(find: &str, role: &str, interactive: bool, max_depth: Option<usize>) -> Filter {
@@ -363,7 +383,7 @@ mod tests {
         long.value = format!("{}Invoice  \"42\"", "x".repeat(150));
         let mut short = node("AXTextArea", "", vec![]);
         short.value = "line one\nline \"two\"".to_string();
-        let s = Snapshot::build(1, 9, (0.0, 0.0), node("AXWindow", "", vec![long, short]), 1);
+        let s = build((0.0, 0.0), node("AXWindow", "", vec![long, short]), 1);
         let found = |find: &str, index: usize| {
             Filter::new(Some(find.to_string()), None, false, None).matches(&s.elements[index])
         };
@@ -377,7 +397,7 @@ mod tests {
     fn long_text_is_truncated() {
         let mut n = node("AXStaticText", "", vec![]);
         n.value = "x".repeat(200);
-        let s = Snapshot::build(1, 9, (0.0, 0.0), n, 1);
+        let s = build((0.0, 0.0), n, 1);
         assert_eq!(s.elements[0].value.chars().count(), MAX_TEXT_CHARS + 1);
     }
 }

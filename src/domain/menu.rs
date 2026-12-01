@@ -58,12 +58,19 @@ impl Session {
     /// Without `path`, lists the menu bar of the window's app. With a path
     /// of titles such as `Format > Font > Bold`, lists the menu it leads to,
     /// or presses the item it ends at. Returns the listing, or a sentence
-    /// saying what was pressed.
-    pub fn menu(&self, policy: &AccessPolicy, window_id: u32, path: Option<&str>) -> Result<String, Error> {
+    /// saying what was pressed; `cancelled` as for [`Session::click`].
+    pub fn menu(
+        &self,
+        policy: &AccessPolicy,
+        window_id: u32,
+        path: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<String, Error> {
         let titles = parse(path)?;
         // Listing is looking, like observe, so the emergency stop is checked
-        // only once the path turns out to end at an item to press.
-        let window = self.allowed_window(policy, window_id)?;
+        // only once the path turns out to end at an item to press, or before
+        // the user is asked whether menus they hide may be used.
+        let window = self.menu_window(policy, window_id, cancelled)?;
         let mut steps = Vec::new();
         let mut chosen: Vec<MenuItem> = Vec::new();
         let mut items = self.menu_items(&window, &steps, &chosen)?;
@@ -327,7 +334,7 @@ mod tests {
     #[test]
     fn the_menu_bar_is_listed_without_the_apple_menu() {
         let (session, fake) = with(Fake::default());
-        let listed = session.menu(&policy(), 1, None).unwrap();
+        let listed = session.menu(&policy(), 1, None, &|| false).unwrap();
         assert_eq!(
             listed,
             "menu bar of com.apple.TextEdit:\n\
@@ -336,7 +343,7 @@ mod tests {
              \"Format\" submenu\n\
              \"Help\" submenu\n"
         );
-        assert_eq!(session.menu(&policy(), 1, Some("  ")).unwrap(), listed);
+        assert_eq!(session.menu(&policy(), 1, Some("  "), &|| false).unwrap(), listed);
         assert_eq!(fake.log(), ["menu read menu bar", "menu read menu bar"]);
         assert!(fake.pointed.lock().unwrap().is_empty());
     }
@@ -345,7 +352,7 @@ mod tests {
     fn a_submenu_is_listed_with_shortcuts_and_marks_but_no_separators() {
         let (session, fake) = with(Fake::default());
         assert_eq!(
-            session.menu(&policy(), 1, Some("Format > Font")).unwrap(),
+            session.menu(&policy(), 1, Some("Format > Font"), &|| false).unwrap(),
             "Format > Font (com.apple.TextEdit):\n\
              \"Bold\" cmd+b\n\
              \"Bigger\" ctrl+alt+plus checked\n\
@@ -354,7 +361,7 @@ mod tests {
              \"Highlight\" disabled submenu\n"
         );
         assert_eq!(
-            session.menu(&policy(), 1, Some("Format")).unwrap(),
+            session.menu(&policy(), 1, Some("Format"), &|| false).unwrap(),
             "Format (com.apple.TextEdit):\n\
              \"Font\" submenu\n\
              \"Make Plain Text\" disabled\n\
@@ -362,19 +369,19 @@ mod tests {
              \"Writing Tools\" submenu\n"
         );
         assert_eq!(
-            session.menu(&policy(), 1, Some("File")).unwrap(),
+            session.menu(&policy(), 1, Some("File"), &|| false).unwrap(),
             "File (com.apple.TextEdit):\n\"Save…\" cmd+s\n\"Save As...\" cmd+shift+s\n"
         );
         // The Services menu is left out of the app menu.
         assert_eq!(
-            session.menu(&policy(), 1, Some("TextEdit")).unwrap(),
+            session.menu(&policy(), 1, Some("TextEdit"), &|| false).unwrap(),
             "TextEdit (com.apple.TextEdit):\n\"About TextEdit\"\n\"Tools\" submenu\n\"Recent Items\" submenu\n"
         );
         // An empty submenu outside the application menu is listed as empty.
-        assert!(session.menu(&policy(), 1, Some("Format > Writing Tools")).unwrap().contains("(no items;"));
+        assert!(session.menu(&policy(), 1, Some("Format > Writing Tools"), &|| false).unwrap().contains("(no items;"));
         // A menu-bar title is listed even when it has no items to show.
         assert_eq!(
-            session.menu(&policy(), 1, Some("Help")).unwrap(),
+            session.menu(&policy(), 1, Some("Help"), &|| false).unwrap(),
             "Help (com.apple.TextEdit):\n(no items; the app may fill this menu only when it is opened on \
              screen, which this tool does not do)\n"
         );
@@ -384,7 +391,7 @@ mod tests {
     #[test]
     fn a_nested_item_is_pressed_and_the_cursor_shown_at_its_menu_title() {
         let (session, fake) = with(Fake::default());
-        let done = session.menu(&policy(), 1, Some("Format > Font > Bold")).unwrap();
+        let done = session.menu(&policy(), 1, Some("Format > Font > Bold"), &|| false).unwrap();
         assert_eq!(
             done,
             "pressed Format > Font > Bold in the menu bar of com.apple.TextEdit through accessibility; \
@@ -400,10 +407,10 @@ mod tests {
     #[test]
     fn titles_match_ignoring_case_and_a_trailing_ellipsis() {
         let (session, fake) = with(Fake::default());
-        session.menu(&policy(), 1, Some(" format>FONT >  bold ")).unwrap();
-        session.menu(&policy(), 1, Some("File > Save")).unwrap();
-        session.menu(&policy(), 1, Some("file > save as")).unwrap();
-        session.menu(&policy(), 1, Some("File > Save As…")).unwrap();
+        session.menu(&policy(), 1, Some(" format>FONT >  bold "), &|| false).unwrap();
+        session.menu(&policy(), 1, Some("File > Save"), &|| false).unwrap();
+        session.menu(&policy(), 1, Some("file > save as"), &|| false).unwrap();
+        session.menu(&policy(), 1, Some("File > Save As…"), &|| false).unwrap();
         assert_eq!(
             presses(&fake),
             [
@@ -418,21 +425,21 @@ mod tests {
     #[test]
     fn an_ambiguous_title_is_refused_unless_it_matches_one_exactly() {
         let (session, fake) = with(Fake::default());
-        let refused = session.menu(&policy(), 1, Some("Format > Font > OUTLINE"));
+        let refused = session.menu(&policy(), 1, Some("Format > Font > OUTLINE"), &|| false);
         assert_eq!(
             refused,
             Err(Error::AmbiguousMenuItem { menu: "Format > Font".to_string(), title: "OUTLINE".to_string() })
         );
         assert!(refused.unwrap_err().to_string().contains("exactly as listed"));
         assert!(presses(&fake).is_empty());
-        session.menu(&policy(), 1, Some("Format > Font > outline")).unwrap();
+        session.menu(&policy(), 1, Some("Format > Font > outline"), &|| false).unwrap();
         assert_eq!(presses(&fake), ["menu press Format > Font > outline"]);
     }
 
     #[test]
     fn a_missing_title_lists_what_that_level_has() {
         let (session, fake) = with(Fake::default());
-        let refused = session.menu(&policy(), 1, Some("Formt > Bold"));
+        let refused = session.menu(&policy(), 1, Some("Formt > Bold"), &|| false);
         assert_eq!(
             refused,
             Err(Error::NoMenuItem {
@@ -446,11 +453,11 @@ mod tests {
             "the menu bar has no menu \"Formt\". Menus: \"TextEdit\", \"File\", \"Format\", \"Help\""
         );
         assert_eq!(
-            session.menu(&policy(), 1, Some("Format > Bold")).unwrap_err().to_string(),
+            session.menu(&policy(), 1, Some("Format > Bold"), &|| false).unwrap_err().to_string(),
             "Format has no item \"Bold\". Items: \"Font\", \"Make Plain Text\", \"Show Ruler\", \"Writing Tools\""
         );
         assert_eq!(
-            session.menu(&policy(), 1, Some("TextEdit > Quit")).unwrap_err(),
+            session.menu(&policy(), 1, Some("TextEdit > Quit"), &|| false).unwrap_err(),
             Error::NoMenuItem {
                 menu: "TextEdit".to_string(),
                 title: "Quit".to_string(),
@@ -458,7 +465,7 @@ mod tests {
             }
         );
         assert!(
-            session.menu(&policy(), 1, Some("Help > Search")).unwrap_err().to_string().contains("Items: none;")
+            session.menu(&policy(), 1, Some("Help > Search"), &|| false).unwrap_err().to_string().contains("Items: none;")
         );
         assert!(presses(&fake).is_empty());
     }
@@ -466,10 +473,10 @@ mod tests {
     #[test]
     fn a_disabled_item_or_one_inside_a_disabled_item_is_not_pressed() {
         let (session, fake) = with(Fake::default());
-        let refused = session.menu(&policy(), 1, Some("Format > Make Plain Text"));
+        let refused = session.menu(&policy(), 1, Some("Format > Make Plain Text"), &|| false);
         assert_eq!(refused, Err(Error::MenuItemDisabled("Format > Make Plain Text".to_string())));
         assert_eq!(
-            session.menu(&policy(), 1, Some("Format > Font > Highlight > Accent")),
+            session.menu(&policy(), 1, Some("Format > Font > Highlight > Accent"), &|| false),
             Err(Error::MenuItemDisabled("Format > Font > Highlight".to_string()))
         );
         assert!(presses(&fake).is_empty());
@@ -480,12 +487,12 @@ mod tests {
     fn the_apple_and_services_menus_are_refused_by_name() {
         let (session, fake) = with(Fake::default());
         let apple = Err(Error::ForbiddenMenu { title: "Apple".to_string(), apple: true });
-        assert_eq!(session.menu(&policy(), 1, Some("Apple")), apple);
-        assert_eq!(session.menu(&policy(), 1, Some("apple > Shut Down")), apple);
+        assert_eq!(session.menu(&policy(), 1, Some("Apple"), &|| false), apple);
+        assert_eq!(session.menu(&policy(), 1, Some("apple > Shut Down"), &|| false), apple);
         let services = Err(Error::ForbiddenMenu { title: "Services".to_string(), apple: false });
-        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > Services")), services);
-        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > services > Activity Monitor")), services);
-        assert!(session.menu(&policy(), 1, Some("Apple")).unwrap_err().to_string().contains("System Settings"));
+        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > Services"), &|| false), services);
+        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > services > Activity Monitor"), &|| false), services);
+        assert!(session.menu(&policy(), 1, Some("Apple"), &|| false).unwrap_err().to_string().contains("System Settings"));
         // Nothing inside them was even read.
         assert!(fake.log().iter().all(|entry| entry == "menu read menu bar" || entry == "menu read TextEdit"));
     }
@@ -494,9 +501,9 @@ mod tests {
     fn a_menu_holding_services_items_is_refused_whatever_its_parent_was_taken_for() {
         let (session, fake) = with(Fake::default());
         let tools = Err(Error::ForbiddenMenu { title: "Tools".to_string(), apple: false });
-        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > Tools")), tools);
-        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > Tools > Development")), tools);
-        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > Tools > Open man Page in Terminal")), tools);
+        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > Tools"), &|| false), tools);
+        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > Tools > Development"), &|| false), tools);
+        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > Tools > Open man Page in Terminal"), &|| false), tools);
         assert!(presses(&fake).is_empty());
     }
 
@@ -504,9 +511,9 @@ mod tests {
     fn an_empty_submenu_of_the_application_menu_is_never_listed_or_walked_through() {
         let (session, fake) = with(Fake::default());
         let unloaded = Err(Error::UnloadedMenu("TextEdit > Recent Items".to_string()));
-        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > Recent Items")), unloaded);
-        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > Recent Items > Notes.rtf")), unloaded);
-        let refused = session.menu(&policy(), 1, Some("TextEdit > Recent Items")).unwrap_err();
+        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > Recent Items"), &|| false), unloaded);
+        assert_eq!(session.menu(&policy(), 1, Some("TextEdit > Recent Items > Notes.rtf"), &|| false), unloaded);
+        let refused = session.menu(&policy(), 1, Some("TextEdit > Recent Items"), &|| false).unwrap_err();
         assert!(refused.to_string().contains("Services menu"), "{refused}");
         assert!(presses(&fake).is_empty());
     }
@@ -514,7 +521,7 @@ mod tests {
     #[test]
     fn an_item_that_became_a_services_item_before_the_press_is_not_pressed() {
         let (session, fake) = with(Fake { kind_at_press: Some(MenuKind::ServicesItem), ..Fake::default() });
-        let refused = session.menu(&policy(), 1, Some("Format > Font > Bold"));
+        let refused = session.menu(&policy(), 1, Some("Format > Font > Bold"), &|| false);
         assert_eq!(refused, Err(Error::MenuChanged("Format > Font > Bold".to_string())));
         assert!(presses(&fake).is_empty());
         assert!(fake.pointed.lock().unwrap().is_empty());
@@ -523,10 +530,10 @@ mod tests {
     #[test]
     fn a_press_needs_the_main_window_but_a_listing_does_not() {
         let (session, fake) = with(Fake { not_main: true, ..Fake::default() });
-        let refused = session.menu(&policy(), 1, Some("Format > Font > Bold"));
+        let refused = session.menu(&policy(), 1, Some("Format > Font > Bold"), &|| false);
         assert_eq!(refused, Err(Error::NotMainWindow(1)));
         assert!(refused.unwrap_err().to_string().contains("activate"));
-        assert!(session.menu(&policy(), 1, Some("Format > Font")).is_ok());
+        assert!(session.menu(&policy(), 1, Some("Format > Font"), &|| false).is_ok());
         assert!(presses(&fake).is_empty());
         assert!(fake.pointed.lock().unwrap().is_empty());
     }
@@ -534,13 +541,13 @@ mod tests {
     #[test]
     fn the_emergency_stop_refuses_a_press_even_when_hit_during_the_walk_but_not_a_listing() {
         let (session, fake) = with(Fake { paused: std::sync::Mutex::new(true), ..Fake::default() });
-        assert_eq!(session.menu(&policy(), 1, Some("Format > Font > Bold")), Err(Error::Paused));
-        assert!(session.menu(&policy(), 1, Some("Format > Font")).is_ok());
-        assert!(session.menu(&policy(), 1, None).is_ok());
+        assert_eq!(session.menu(&policy(), 1, Some("Format > Font > Bold"), &|| false), Err(Error::Paused));
+        assert!(session.menu(&policy(), 1, Some("Format > Font"), &|| false).is_ok());
+        assert!(session.menu(&policy(), 1, None, &|| false).is_ok());
         assert!(presses(&fake).is_empty());
 
         let (session, fake) = with(Fake { pause_once_menu_read: true, ..Fake::default() });
-        assert_eq!(session.menu(&policy(), 1, Some("Format > Font > Bold")), Err(Error::Paused));
+        assert_eq!(session.menu(&policy(), 1, Some("Format > Font > Bold"), &|| false), Err(Error::Paused));
         assert_eq!(fake.log().len(), 3, "the path was walked: {:?}", fake.log());
         assert!(presses(&fake).is_empty());
         assert!(fake.pointed.lock().unwrap().is_empty());
@@ -550,12 +557,12 @@ mod tests {
     fn windows_that_may_not_be_acted_on_touch_nothing() {
         let (session, fake) = with(Fake::default());
         let p = policy();
-        assert_eq!(session.menu(&p, 2, None), Err(Error::NotAllowed("com.apple.Notes".to_string())));
-        assert_eq!(session.menu(&p, 3, Some("Shell > New Window")), Err(Error::Forbidden("com.apple.Terminal".to_string())));
-        assert_eq!(session.menu(&p, 9, None), Err(Error::WindowNotFound(9)));
+        assert_eq!(session.menu(&p, 2, None, &|| false), Err(Error::NotAllowed("com.apple.Notes".to_string())));
+        assert_eq!(session.menu(&p, 3, Some("Shell > New Window"), &|| false), Err(Error::Forbidden("com.apple.Terminal".to_string())));
+        assert_eq!(session.menu(&p, 9, None, &|| false), Err(Error::WindowNotFound(9)));
         let (session, off) = with(Fake { off_screen: vec![1], ..Fake::default() });
-        assert_eq!(session.menu(&p, 1, None), Err(Error::OffScreen(1)));
-        assert_eq!(session.menu(&p, 1, Some("Format > Font > Bold")), Err(Error::OffScreen(1)));
+        assert_eq!(session.menu(&p, 1, None, &|| false), Err(Error::OffScreen(1)));
+        assert_eq!(session.menu(&p, 1, Some("Format > Font > Bold"), &|| false), Err(Error::OffScreen(1)));
         for fake in [fake, off] {
             assert!(fake.log().is_empty(), "{:?}", fake.log());
             assert!(fake.pointed.lock().unwrap().is_empty());
@@ -565,7 +572,7 @@ mod tests {
     #[test]
     fn an_item_renamed_between_finding_and_pressing_is_not_pressed() {
         let (session, fake) = with(Fake { renamed_at_press: Some("Bolder".to_string()), ..Fake::default() });
-        let refused = session.menu(&policy(), 1, Some("Format > Font > Bold"));
+        let refused = session.menu(&policy(), 1, Some("Format > Font > Bold"), &|| false);
         assert_eq!(refused, Err(Error::MenuChanged("Format > Font > Bold".to_string())));
         assert!(refused.unwrap_err().to_string().contains("nothing was pressed"));
         assert!(presses(&fake).is_empty());
@@ -575,11 +582,11 @@ mod tests {
     #[test]
     fn malformed_paths_and_paths_past_a_plain_item_are_refused() {
         let (session, fake) = with(Fake::default());
-        assert_eq!(session.menu(&policy(), 1, Some("Format > > Bold")), Err(Error::BadMenuPath));
-        assert_eq!(session.menu(&policy(), 1, Some(">")), Err(Error::BadMenuPath));
+        assert_eq!(session.menu(&policy(), 1, Some("Format > > Bold"), &|| false), Err(Error::BadMenuPath));
+        assert_eq!(session.menu(&policy(), 1, Some(">"), &|| false), Err(Error::BadMenuPath));
         assert!(fake.log().is_empty());
         assert_eq!(
-            session.menu(&policy(), 1, Some("Format > Show Ruler > On")),
+            session.menu(&policy(), 1, Some("Format > Show Ruler > On"), &|| false),
             Err(Error::NoSubmenu("Format > Show Ruler".to_string()))
         );
         assert!(presses(&fake).is_empty());

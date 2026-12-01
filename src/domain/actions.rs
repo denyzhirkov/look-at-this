@@ -2,9 +2,11 @@
 
 use crate::domain::keys;
 use crate::domain::policy::AccessPolicy;
+use crate::domain::redact::hides_anything;
 use crate::domain::session::{Error, Session};
 use crate::domain::snapshot::one_line;
-use crate::domain::viewport::clamp_to_window;
+use crate::domain::viewport::{clamp_to_window, intersect};
+use crate::domain::visibility::Visibility;
 use crate::ports::{
     Button, ElementHandle, Input, Key, KeyCombo, Modifiers, Point, Rect, UiAction, WindowInfo,
 };
@@ -31,9 +33,21 @@ pub enum At {
 pub(super) enum Aim<'a> {
     /// The middle of the window.
     Middle,
-    /// Points from the window's top-left.
-    Offset(f64, f64),
+    /// Points from the window's top-left; `hidden` holds the visibility
+    /// under which they lie in a part of the window the user hides.
+    Offset { x: f64, y: f64, hidden: Option<Visibility> },
     Element(&'a String, ElementHandle),
+}
+
+impl Aim<'_> {
+    /// The visibility under which acting here needs the user's leave to act
+    /// on hidden parts, if it does.
+    pub(super) fn hidden(&self) -> Option<Visibility> {
+        match self {
+            Self::Offset { hidden, .. } => *hidden,
+            _ => None,
+        }
+    }
 }
 
 /// Characters typed between two checks of the emergency stop.
@@ -45,7 +59,10 @@ const SELECT_ALL: KeyCombo = KeyCombo {
 };
 
 impl Session {
-    /// Returns a sentence saying how the click was delivered.
+    /// Returns a sentence saying how the click was delivered. `cancelled`
+    /// says whether the request was cancelled while the user was asked
+    /// about hidden parts.
+    #[expect(clippy::too_many_arguments, reason = "each is one tool parameter, plus the cancellation")]
     pub fn click(
         &self,
         policy: &AccessPolicy,
@@ -54,6 +71,7 @@ impl Session {
         button: Button,
         double: bool,
         mode: Mode,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<String, Error> {
         self.ensure_running()?;
         let window = self.allowed_window(policy, window_id)?;
@@ -71,7 +89,7 @@ impl Session {
                 return Ok(format!("{done} {reference} through accessibility; the pointer was not used"));
             }
         }
-        let point = self.real_target(&window, Some(at), mode)?;
+        let point = self.real_target(&window, Some(at), mode, cancelled)?;
         self.real_click(&window, point, button, if double { 2 } else { 1 })?;
         Ok(format!(
             "clicked with the real pointer; {} was brought to the front",
@@ -107,7 +125,9 @@ impl Session {
                     ));
                 }
                 // Real keys go to the focused element, so focus it with a click.
-                let point = self.real_target(&window, Some(&At::Element(reference.to_string())), mode)?;
+                // A ref never aims at a hidden part, so nothing is asked.
+                let at = At::Element(reference.to_string());
+                let point = self.real_target(&window, Some(&at), mode, &|| false)?;
                 self.real_click(&window, point, Button::Left, 1)?;
             }
             None => {
@@ -142,7 +162,8 @@ impl Session {
         Ok(format!("pressed {keys}; {} was brought to the front", window.app_name))
     }
 
-    /// Scrolls by lines at `at`, or at the middle of the window.
+    /// Scrolls by lines at `at`, or at the middle of the window; `cancelled`
+    /// as for [`Session::click`].
     pub fn scroll(
         &self,
         policy: &AccessPolicy,
@@ -150,10 +171,11 @@ impl Session {
         at: Option<&At>,
         dx: i32,
         dy: i32,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<String, Error> {
         self.ensure_running()?;
         let window = self.allowed_window(policy, window_id)?;
-        let point = self.real_target(&window, at, Mode::Auto)?;
+        let point = self.real_target(&window, at, Mode::Auto, cancelled)?;
         if !self.input()?.scroll(window.id, point, dx, dy).map_err(Error::System)? {
             return Err(Error::Covered);
         }
@@ -229,11 +251,20 @@ impl Session {
 
     /// Brings the window forward and returns the screen point for real input.
     /// Whether the window is on top there is the input port's check.
-    fn real_target(&self, window: &WindowInfo, at: Option<&At>, mode: Mode) -> Result<Point, Error> {
+    fn real_target(
+        &self,
+        window: &WindowInfo,
+        at: Option<&At>,
+        mode: Mode,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Point, Error> {
         if mode == Mode::Background {
             return Err(Error::NeedsRealInput);
         }
         let aim = self.aim(window, at)?;
+        if let Some(visibility) = aim.hidden() {
+            self.hidden_action_allowed(window, visibility, cancelled)?;
+        }
         self.input()?.activate(window.pid, window.id).map_err(Error::System)?;
         let frame = self.current_frame(window)?;
         self.aim_point(window, frame, aim)
@@ -245,9 +276,21 @@ impl Session {
         match at {
             Some(At::Pixel { x, y }) => {
                 let view = self.state.lock().unwrap().view;
-                let (_, viewport) = view.filter(|(id, _)| *id == window.id).ok_or(Error::NoView)?;
-                let (dx, dy) = viewport.window_point(*x, *y).ok_or(Error::PointOutside)?;
-                Ok(Aim::Offset(dx, dy))
+                let (_, viewport, visibility) = view.filter(|(id, ..)| *id == window.id).ok_or(Error::NoView)?;
+                if let Some((dx, dy)) = viewport.window_point(*x, *y) {
+                    return Ok(Aim::Offset { x: dx, y: dy, hidden: None });
+                }
+                // Past the image but inside the window is a part the user
+                // hides, which the agent may act on blind once they allow it.
+                let (dx, dy) = viewport.to_window(*x, *y);
+                let region = viewport.region;
+                let in_window = (0.0..window.frame.width).contains(&dx) && (0.0..window.frame.height).contains(&dy);
+                let in_region =
+                    (region.x..region.x + region.width).contains(&dx) && (region.y..region.y + region.height).contains(&dy);
+                match hides_anything(visibility) && in_window && !in_region {
+                    true => Ok(Aim::Offset { x: dx, y: dy, hidden: Some(visibility) }),
+                    false => Err(Error::PointOutside),
+                }
             }
             Some(At::Element(reference)) => Ok(Aim::Element(reference, self.element(window, reference)?)),
             None => Ok(Aim::Middle),
@@ -260,14 +303,20 @@ impl Session {
     pub(super) fn aim_point(&self, window: &WindowInfo, frame: Rect, aim: Aim) -> Result<Point, Error> {
         let (reference, handle) = match aim {
             Aim::Middle => return Ok(Point { x: frame.x + frame.width / 2.0, y: frame.y + frame.height / 2.0 }),
-            Aim::Offset(dx, dy) => return Ok(Point { x: frame.x + dx, y: frame.y + dy }),
+            Aim::Offset { x, y, .. } => return Ok(Point { x: frame.x + x, y: frame.y + y }),
             Aim::Element(reference, handle) => (reference, handle),
         };
         // The middle of the part inside the window: a document view can be
-        // far taller than the window, with its own middle off-screen.
+        // far taller than the window, with its own middle off-screen. When
+        // the user hides parts of it, the middle of the part they let the
+        // agent see: since observe the element may have scrolled into one.
         let live = self.live_frame(window, reference)?;
         let relative = Rect { x: live.x - frame.x, y: live.y - frame.y, ..live };
         let visible = clamp_to_window(relative, frame.width, frame.height)
+            .and_then(|inside| match self.shown_region(window) {
+                Some(region) => intersect(inside, region),
+                None => Some(inside),
+            })
             .ok_or_else(|| Error::RefNotVisible(reference.clone()))?;
         let point = Point {
             x: frame.x + visible.x + visible.width / 2.0,
@@ -308,8 +357,8 @@ mod tests {
     #[test]
     fn click_prefers_accessibility_and_leaves_the_pointer_alone() {
         let (session, fake) = observed(Fake { accessible: true, ..Fake::default() });
-        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Background).unwrap();
-        session.click(&policy(), 1, &save(), Button::Right, false, Mode::Auto).unwrap();
+        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Background, &|| false).unwrap();
+        session.click(&policy(), 1, &save(), Button::Right, false, Mode::Auto, &|| false).unwrap();
         assert_eq!(fake.log(), ["ax Press 107", "ax ShowMenu 107"]);
     }
 
@@ -317,13 +366,13 @@ mod tests {
     fn the_agent_cursor_is_shown_wherever_an_action_lands() {
         let centre = Point { x: 350.0, y: 170.0 };
         let (session, fake) = observed(Fake { accessible: true, ..Fake::default() });
-        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto).unwrap();
+        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto, &|| false).unwrap();
         session.type_text(&policy(), 1, Some(SAVE), "hi", false, Mode::Auto).unwrap();
         assert_eq!(*fake.pointed.lock().unwrap(), [centre, centre]);
 
         let (session, fake) = observed(Fake::default());
-        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto).unwrap();
-        session.scroll(&policy(), 1, None, 0, 3).unwrap();
+        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto, &|| false).unwrap();
+        session.scroll(&policy(), 1, None, 0, 3, &|| false).unwrap();
         assert_eq!(*fake.pointed.lock().unwrap(), [centre, Point { x: 1100.0, y: 550.0 }]);
 
         // An element reported outside the window's on-screen frame (the
@@ -331,23 +380,23 @@ mod tests {
         let far = Rect { x: 5000.0, y: 150.0, width: 100.0, height: 40.0 };
         let (session, fake) =
             observed(Fake { accessible: true, button_moved_to: Some(far), ..Fake::default() });
-        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto).unwrap();
+        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto, &|| false).unwrap();
         assert_eq!(fake.log(), ["ax Press 107"]);
         assert!(fake.pointed.lock().unwrap().is_empty());
 
         // Refused actions show nothing.
         let (session, fake) = observed(Fake::default());
-        let _ = session.click(&policy(), 1, &save(), Button::Left, false, Mode::Background);
-        let _ = session.click(&policy(), 2, &save(), Button::Left, false, Mode::Auto);
+        let _ = session.click(&policy(), 1, &save(), Button::Left, false, Mode::Background, &|| false);
+        let _ = session.click(&policy(), 2, &save(), Button::Left, false, Mode::Auto, &|| false);
         assert!(fake.pointed.lock().unwrap().is_empty());
     }
 
     #[test]
     fn click_falls_back_to_the_real_pointer_at_the_element_centre() {
         let (session, fake) = observed(Fake::default());
-        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto).unwrap();
+        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto, &|| false).unwrap();
         // A double click has no accessibility equivalent, even on an accessible element.
-        session.click(&policy(), 1, &save(), Button::Left, true, Mode::Auto).unwrap();
+        session.click(&policy(), 1, &save(), Button::Left, true, Mode::Auto, &|| false).unwrap();
         assert_eq!(
             fake.log(),
             [
@@ -363,7 +412,7 @@ mod tests {
     fn real_click_follows_an_element_that_moved_since_observe() {
         let moved = Rect { x: 300.0, y: 550.0, width: 100.0, height: 40.0 };
         let (session, fake) = observed(Fake { button_moved_to: Some(moved), ..Fake::default() });
-        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto).unwrap();
+        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto, &|| false).unwrap();
         assert_eq!(fake.log()[1], "click 350,570 Left x1");
     }
 
@@ -372,14 +421,14 @@ mod tests {
         // 5000 pt tall, starting 100 pt below the top of the 1000 pt window at y=50.
         let tall = Rect { x: 300.0, y: 150.0, width: 100.0, height: 5000.0 };
         let (session, fake) = observed(Fake { button_moved_to: Some(tall), ..Fake::default() });
-        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto).unwrap();
+        session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto, &|| false).unwrap();
         // Visible part spans screen y 150..1050, so its middle is 600.
         assert_eq!(fake.log()[1], "click 350,600 Left x1");
 
         let below = Rect { x: 300.0, y: 2000.0, width: 100.0, height: 40.0 };
         let (session, _) = observed(Fake { button_moved_to: Some(below), ..Fake::default() });
         assert_eq!(
-            session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto),
+            session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto, &|| false),
             Err(Error::RefNotVisible(SAVE.to_string()))
         );
     }
@@ -389,7 +438,7 @@ mod tests {
         let (session, fake) = observed(Fake::default());
         let p = policy();
         assert_eq!(
-            session.click(&p, 1, &save(), Button::Left, false, Mode::Background),
+            session.click(&p, 1, &save(), Button::Left, false, Mode::Background, &|| false),
             Err(Error::NeedsRealInput)
         );
         assert_eq!(
@@ -405,12 +454,12 @@ mod tests {
         let (session, fake) = observed(Fake::default());
         // Half scale: pixel (125,60) is window point (250,120), window at (100,50).
         let at = At::Pixel { x: 125.0, y: 60.0 };
-        session.click(&policy(), 1, &at, Button::Left, false, Mode::Auto).unwrap();
+        session.click(&policy(), 1, &at, Button::Left, false, Mode::Auto, &|| false).unwrap();
         assert_eq!(fake.log()[1], "click 350,170 Left x1");
 
         let outside = At::Pixel { x: 1000.0, y: 60.0 };
         assert_eq!(
-            session.click(&policy(), 1, &outside, Button::Left, false, Mode::Auto),
+            session.click(&policy(), 1, &outside, Button::Left, false, Mode::Auto, &|| false),
             Err(Error::PointOutside)
         );
     }
@@ -419,21 +468,21 @@ mod tests {
     fn pixel_click_needs_a_prior_observe_of_that_window() {
         let (session, _) = session_with(Fake::default());
         let at = At::Pixel { x: 10.0, y: 10.0 };
-        assert_eq!(session.click(&policy(), 1, &at, Button::Left, false, Mode::Auto), Err(Error::NoView));
+        assert_eq!(session.click(&policy(), 1, &at, Button::Left, false, Mode::Auto, &|| false), Err(Error::NoView));
     }
 
     #[test]
     fn real_input_is_refused_when_another_window_is_on_top() {
         let (session, fake) = observed(Fake { covered: true, ..Fake::default() });
         assert_eq!(
-            session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto),
+            session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto, &|| false),
             Err(Error::Covered)
         );
         assert_eq!(
-            session.click(&policy(), 1, &save(), Button::Left, true, Mode::Auto),
+            session.click(&policy(), 1, &save(), Button::Left, true, Mode::Auto, &|| false),
             Err(Error::DoubleClickCovered)
         );
-        assert_eq!(session.scroll(&policy(), 1, None, 0, 3), Err(Error::Covered));
+        assert_eq!(session.scroll(&policy(), 1, None, 0, 3, &|| false), Err(Error::Covered));
         assert!(fake.log().iter().all(|entry| entry.starts_with("activate")), "{:?}", fake.log());
         assert!(fake.pointed.lock().unwrap().is_empty(), "nothing was delivered, so no cursor");
     }
@@ -442,7 +491,7 @@ mod tests {
     fn real_click_is_refused_when_the_element_is_not_what_is_shown_there() {
         let (session, fake) = observed(Fake { obscured: true, ..Fake::default() });
         assert_eq!(
-            session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto),
+            session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto, &|| false),
             Err(Error::Obscured(SAVE.to_string()))
         );
         assert_eq!(fake.log(), ["activate pid 1 window 1"]);
@@ -453,8 +502,8 @@ mod tests {
         let (session, fake) = observed(Fake::default());
         let outside = At::Pixel { x: 1000.0, y: 60.0 };
         let stale = At::Element("e1000".to_string());
-        assert!(session.click(&policy(), 1, &outside, Button::Left, false, Mode::Auto).is_err());
-        assert!(session.scroll(&policy(), 1, Some(&stale), 0, 1).is_err());
+        assert!(session.click(&policy(), 1, &outside, Button::Left, false, Mode::Auto, &|| false).is_err());
+        assert!(session.scroll(&policy(), 1, Some(&stale), 0, 1, &|| false).is_err());
         assert!(session.press_key(&policy(), 1, "cmd+nope").is_err());
         assert!(fake.log().is_empty(), "{:?}", fake.log());
     }
@@ -465,7 +514,7 @@ mod tests {
         let p = policy();
         let pixel = At::Pixel { x: 10.0, y: 10.0 };
         assert_eq!(
-            session.click(&p, 2, &pixel, Button::Left, false, Mode::Auto),
+            session.click(&p, 2, &pixel, Button::Left, false, Mode::Auto, &|| false),
             Err(Error::NotAllowed("com.apple.Notes".to_string()))
         );
         assert_eq!(
@@ -473,10 +522,10 @@ mod tests {
             Err(Error::Forbidden("com.apple.Terminal".to_string()))
         );
         assert!(matches!(session.press_key(&p, 2, "cmd+a"), Err(Error::NotAllowed(_))));
-        assert!(matches!(session.scroll(&p, 4, None, 0, 1), Err(Error::Unidentified(_))));
+        assert!(matches!(session.scroll(&p, 4, None, 0, 1, &|| false), Err(Error::Unidentified(_))));
         // A ref of window 1 must not act when another window is named.
         assert!(matches!(
-            session.click(&p, 2, &save(), Button::Left, false, Mode::Auto),
+            session.click(&p, 2, &save(), Button::Left, false, Mode::Auto, &|| false),
             Err(Error::NotAllowed(_))
         ));
         assert!(fake.log().is_empty(), "{:?}", fake.log());
@@ -508,7 +557,7 @@ mod tests {
     fn keys_and_scroll_use_real_input_in_the_target_app() {
         let (session, fake) = observed(Fake::default());
         session.press_key(&policy(), 1, "cmd+shift+s").unwrap();
-        session.scroll(&policy(), 1, None, 0, 3).unwrap();
+        session.scroll(&policy(), 1, None, 0, 3, &|| false).unwrap();
         assert_eq!(
             fake.log(),
             [
@@ -527,21 +576,21 @@ mod tests {
         let (session, fake) = observed(Fake { accessible: true, ..Fake::default() });
         *fake.paused.lock().unwrap() = true;
         let p = policy();
-        assert_eq!(session.click(&p, 1, &save(), Button::Left, false, Mode::Auto), Err(Error::Paused));
+        assert_eq!(session.click(&p, 1, &save(), Button::Left, false, Mode::Auto, &|| false), Err(Error::Paused));
         assert_eq!(session.type_text(&p, 1, Some(SAVE), "hi", false, Mode::Auto), Err(Error::Paused));
         assert_eq!(session.press_key(&p, 1, "enter"), Err(Error::Paused));
-        assert_eq!(session.scroll(&p, 1, None, 0, 1), Err(Error::Paused));
+        assert_eq!(session.scroll(&p, 1, None, 0, 1, &|| false), Err(Error::Paused));
         assert!(fake.log().is_empty(), "{:?}", fake.log());
 
         // The user stops the agent while it is bringing the app forward:
         // nothing after that may be delivered.
         let stopped_while_activating = || observed(Fake { pause_once_activated: true, ..Fake::default() });
         let (session, fake) = stopped_while_activating();
-        assert_eq!(session.click(&p, 1, &save(), Button::Left, false, Mode::Auto), Err(Error::Paused));
+        assert_eq!(session.click(&p, 1, &save(), Button::Left, false, Mode::Auto, &|| false), Err(Error::Paused));
         assert_eq!(fake.log(), ["activate pid 1 window 1"]);
         let (session, fake) = stopped_while_activating();
         assert_eq!(session.press_key(&p, 1, "enter"), Err(Error::Paused));
-        assert_eq!(session.scroll(&p, 1, None, 0, 1), Err(Error::Paused));
+        assert_eq!(session.scroll(&p, 1, None, 0, 1, &|| false), Err(Error::Paused));
         assert_eq!(session.type_text(&p, 1, None, "hi", true, Mode::Auto), Err(Error::Paused));
         assert_eq!(fake.log(), ["activate pid 1 window 1"], "later actions are refused at once");
 
@@ -557,10 +606,10 @@ mod tests {
         let (session, fake) = session_with(Fake { accessible: true, off_screen: vec![1], ..Fake::default() });
         let p = policy();
         let pixel = At::Pixel { x: 10.0, y: 10.0 };
-        assert_eq!(session.click(&p, 1, &pixel, Button::Left, false, Mode::Auto), Err(Error::OffScreen(1)));
+        assert_eq!(session.click(&p, 1, &pixel, Button::Left, false, Mode::Auto, &|| false), Err(Error::OffScreen(1)));
         assert_eq!(session.type_text(&p, 1, None, "hi", false, Mode::Auto), Err(Error::OffScreen(1)));
         assert_eq!(session.press_key(&p, 1, "enter"), Err(Error::OffScreen(1)));
-        assert_eq!(session.scroll(&p, 1, None, 0, 1), Err(Error::OffScreen(1)));
+        assert_eq!(session.scroll(&p, 1, None, 0, 1, &|| false), Err(Error::OffScreen(1)));
         assert!(fake.log().is_empty(), "{:?}", fake.log());
         assert!(fake.pointed.lock().unwrap().is_empty());
     }
@@ -594,7 +643,7 @@ mod tests {
     fn stale_ref_is_refused_before_anything_happens() {
         let (session, fake) = observed(Fake { accessible: true, ..Fake::default() });
         assert_eq!(
-            session.click(&policy(), 1, &At::Element("e1000".to_string()), Button::Left, false, Mode::Auto),
+            session.click(&policy(), 1, &At::Element("e1000".to_string()), Button::Left, false, Mode::Auto, &|| false),
             Err(Error::StaleRef("e1000".to_string()))
         );
         assert!(fake.log().is_empty());

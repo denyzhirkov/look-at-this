@@ -2,11 +2,13 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::config::Config;
 use crate::domain::policy::AccessPolicy;
 use crate::domain::session::{Ports, Session};
 use crate::domain::session::{ObserveRequest, Shot};
+use crate::domain::visibility::Visibility;
 use crate::ports::{
-    Button, ControlState, DragCancel, DragOutcome, DragUndo, ElementHandle, Input, KeyCombo, LiveValue, MenuChoice, MenuItem, MenuKind, MenuOption, MenuStep,
+    Button, ControlState, DragCancel, DragOutcome, DragUndo, ElementHandle, HiddenActionConsent, Input, KeyCombo, LiveValue, MenuChoice, MenuItem, MenuKind, MenuOption, MenuStep,
     Overlay, Pause, Point, PortResult, Rect, ScreenCapture, UiAction, UiActions, UiNode, UiTree, UiTreeSnapshot,
     WindowInfo, WindowSource,
 };
@@ -90,6 +92,23 @@ pub struct Fake {
     pub drag_undo: Option<DragUndo>,
     /// Whether the user hits the emergency stop once a drag has started.
     pub pause_once_dragging: bool,
+    /// Title of window 1, which its tree's window element then has too;
+    /// `None`: "t", and an untitled window element.
+    pub title: Option<String>,
+    /// More children of window 1's window element, after the button and
+    /// slider, with the handles and screen frames given.
+    pub nodes: Vec<UiNode>,
+    /// After this many tree reads `nodes` appear; before, they are absent.
+    pub nodes_after_reads: Option<u32>,
+    /// The user's answer, every time they are asked whether agents may act
+    /// on hidden parts of an app; `None` fails the test if they are asked.
+    /// Each time is logged as `ask hidden <bundle id>`, followed by ` with
+    /// menus` when allowing would open the menus.
+    pub hidden_action: Option<PortResult<bool>>,
+    /// Whether the agent's request is cancelled while the user is asked.
+    pub cancel_once_asked: bool,
+    /// Whether the agent's request was cancelled.
+    pub cancelled: Mutex<bool>,
 }
 
 /// A menu item and, if it has a submenu, that submenu's items.
@@ -169,6 +188,9 @@ impl WindowSource for Fake {
         anonymous.bundle_id = None;
         anonymous.app_name = "helper".to_string();
         let mut textedit = window(1, "com.apple.TextEdit", 100.0);
+        if let Some(title) = &self.title {
+            textedit.title = title.clone();
+        }
         if let Some((width, height)) = self.resized_on_activate
             && self.log().iter().any(|entry| entry.starts_with("activate"))
         {
@@ -223,15 +245,20 @@ impl UiTree for Fake {
             enabled: true,
             ..UiNode::default()
         });
+        let nodes = match self.nodes_after_reads.is_none_or(|n| reads > n) {
+            true => self.nodes.clone(),
+            false => Vec::new(),
+        };
         let root = UiNode {
             handle: u64::from(reads) * 100 + 1,
             role: "AXWindow".to_string(),
+            title: self.title.clone().unwrap_or_default(),
             frame: match thumbnail {
                 true => Some(Rect { x: 100.0, y: 50.0, width: 4000.0, height: 2000.0 }),
                 false => self.ax_frame(),
             },
             enabled: true,
-            children: [Some(button), slider].into_iter().flatten().collect(),
+            children: [Some(button), slider].into_iter().flatten().chain(nodes).collect(),
             ..UiNode::default()
         };
         Ok(UiTreeSnapshot { root, truncated: false })
@@ -433,6 +460,17 @@ impl Pause for Fake {
     }
 }
 
+impl HiddenActionConsent for Fake {
+    fn confirm_hidden_action(&self, app_name: &str, bundle_id: &str, menus: bool) -> PortResult<bool> {
+        self.record(format!("ask hidden {bundle_id}{}", if menus { " with menus" } else { "" }));
+        assert!(!app_name.contains('\n'), "the app name is shown on one line");
+        if self.cancel_once_asked {
+            *self.cancelled.lock().unwrap() = true;
+        }
+        self.hidden_action.clone().expect("the user was asked about hidden parts unexpectedly")
+    }
+}
+
 pub fn session() -> (Session, Arc<Fake>) {
     session_with(Fake::default())
 }
@@ -463,11 +501,23 @@ pub fn session_with(fake: Fake) -> (Session, Arc<Fake>) {
         input: fake.clone(),
         overlay: fake.clone(),
         pause: fake.clone(),
+        consent: fake.clone(),
     };
     (Session::new(ports, 1), fake)
 }
 
 /// Terminal is allowlisted on purpose: the hard denylist must still win.
 pub fn policy() -> AccessPolicy {
-    AccessPolicy::new(&["com.apple.TextEdit".to_string(), "com.apple.Terminal".to_string()])
+    AccessPolicy::new(&Config {
+        allowed_apps: vec!["com.apple.TextEdit".to_string(), "com.apple.Terminal".to_string()],
+        ..Config::default()
+    })
+}
+
+/// Like [`policy`], with TextEdit shown as `visibility` says.
+pub fn policy_with(visibility: Visibility) -> AccessPolicy {
+    AccessPolicy::new(&Config {
+        allowed_apps: vec!["com.apple.TextEdit".to_string(), "com.apple.Terminal".to_string()],
+        visibility: [("com.apple.TextEdit".to_string(), visibility)].into(),
+    })
 }
