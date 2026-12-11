@@ -23,7 +23,8 @@ use objc2_quartz_core::{
     kCAMediaTimingFunctionEaseOut,
 };
 
-use crate::ports::{Overlay, Point};
+use super::glow;
+use crate::ports::{Activity, Overlay, Point, Rect};
 
 /// Side of the square window, in points; the action point is its centre.
 const SIZE: f64 = 64.0;
@@ -41,6 +42,10 @@ pub struct MacOverlay;
 impl Overlay for MacOverlay {
     fn point_at(&self, point: Point) {
         DispatchQueue::main().exec_async(move || with_cursor(|cursor| cursor.show(point)));
+    }
+
+    fn glow(&self, activity: Activity, at: Option<Rect>) {
+        glow::show(activity, at);
     }
 }
 
@@ -231,7 +236,7 @@ pub(super) fn animate(seconds: f64, changes: impl Fn(), done: Option<&DynBlock<d
 
 /// Height of the main display: the one whose top-left is the origin of the
 /// ports' coordinates and whose bottom-left is the origin of AppKit's.
-fn main_display_height() -> f64 {
+pub(super) fn main_display_height() -> f64 {
     CGDisplayBounds(CGMainDisplayID()).size.height
 }
 

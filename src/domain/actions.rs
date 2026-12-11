@@ -8,7 +8,7 @@ use crate::domain::snapshot::one_line;
 use crate::domain::viewport::{clamp_to_window, intersect};
 use crate::domain::visibility::Visibility;
 use crate::ports::{
-    Button, ElementHandle, Input, Key, KeyCombo, Modifiers, Point, Rect, UiAction, WindowInfo,
+    Activity, Button, ElementHandle, Input, Key, KeyCombo, Modifiers, Point, Rect, UiAction, WindowInfo,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,6 +75,7 @@ impl Session {
     ) -> Result<String, Error> {
         self.ensure_running()?;
         let window = self.allowed_window(policy, window_id)?;
+        self.glow(policy, Activity::Acting, Some(&window));
         if let At::Element(reference) = at
             && !double
         {
@@ -109,6 +110,7 @@ impl Session {
     ) -> Result<String, Error> {
         self.ensure_running()?;
         let window = self.allowed_window(policy, window_id)?;
+        self.glow(policy, Activity::Acting, Some(&window));
         match reference {
             Some(reference) => {
                 let handle = self.element(&window, reference)?;
@@ -157,6 +159,7 @@ impl Session {
         let combo = keys::parse(keys).map_err(Error::BadKeys)?;
         self.ensure_running()?;
         let window = self.allowed_window(policy, window_id)?;
+        self.glow(policy, Activity::Acting, Some(&window));
         self.input()?.activate(window.pid, window.id).map_err(Error::System)?;
         self.input()?.press_key(window.pid, combo).map_err(Error::System)?;
         Ok(format!("pressed {keys}; {} was brought to the front", window.app_name))
@@ -175,6 +178,7 @@ impl Session {
     ) -> Result<String, Error> {
         self.ensure_running()?;
         let window = self.allowed_window(policy, window_id)?;
+        self.glow(policy, Activity::Acting, Some(&window));
         let point = self.real_target(&window, at, Mode::Auto, cancelled)?;
         if !self.input()?.scroll(window.id, point, dx, dy).map_err(Error::System)? {
             return Err(Error::Covered);
@@ -188,6 +192,7 @@ impl Session {
     pub fn activate(&self, policy: &AccessPolicy, window_id: u32) -> Result<String, Error> {
         self.ensure_running()?;
         let window = self.permitted_window(policy, window_id)?;
+        self.glow(policy, Activity::Acting, Some(&window));
         self.input()?.activate(window.pid, window.id).map_err(Error::System)?;
         Ok(format!(
             "{} is in front with window {} \"{}\"; observe it to see its current state",

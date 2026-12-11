@@ -10,7 +10,7 @@ use std::fmt::Write;
 use crate::domain::policy::AccessPolicy;
 use crate::domain::session::{Error, Session};
 use crate::domain::snapshot::one_line;
-use crate::ports::{MenuItem, MenuKind, MenuStep, Modifiers, Point, WindowInfo};
+use crate::ports::{Activity, MenuItem, MenuKind, MenuStep, Modifiers, Point, WindowInfo};
 
 /// Where a wanted title is among a list of titles.
 #[derive(Debug, PartialEq)]
@@ -71,6 +71,7 @@ impl Session {
         // only once the path turns out to end at an item to press, or before
         // the user is asked whether menus they hide may be used.
         let window = self.menu_window(policy, window_id, cancelled)?;
+        self.glow(policy, Activity::Looking, Some(&window));
         let mut steps = Vec::new();
         let mut chosen: Vec<MenuItem> = Vec::new();
         let mut items = self.menu_items(&window, &steps, &chosen)?;
@@ -83,7 +84,7 @@ impl Session {
             chosen.push(item);
             if !opens {
                 return match depth + 1 == titles.len() {
-                    true => self.press_menu_item(&window, &steps, &chosen),
+                    true => self.press_menu_item(policy, &window, &steps, &chosen),
                     false => Err(Error::NoSubmenu(path_text(&chosen))),
                 };
             }
@@ -114,7 +115,13 @@ impl Session {
         Ok(items)
     }
 
-    fn press_menu_item(&self, window: &WindowInfo, steps: &[MenuStep], chosen: &[MenuItem]) -> Result<String, Error> {
+    fn press_menu_item(
+        &self,
+        policy: &AccessPolicy,
+        window: &WindowInfo,
+        steps: &[MenuStep],
+        chosen: &[MenuItem],
+    ) -> Result<String, Error> {
         // A person could not reach an item inside a disabled one either.
         if let Some(disabled) = chosen.iter().position(|item| !item.enabled) {
             return Err(Error::MenuItemDisabled(path_text(&chosen[..=disabled])));
@@ -125,6 +132,7 @@ impl Session {
         // Right before the press: the menus were read meanwhile, which takes
         // time, and that is when a user reaches for the stop.
         self.ensure_running()?;
+        self.glow(policy, Activity::Acting, Some(window));
         let path = path_text(chosen);
         if !self.ports.actions.press_menu_item(window.pid, steps).map_err(Error::System)? {
             return Err(Error::MenuChanged(path));

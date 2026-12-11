@@ -13,7 +13,7 @@ use crate::domain::snapshot::{Filter, RefError, Shown, Snapshot, one_line};
 use crate::domain::viewport::{Viewport, clamp_to_window, intersect, is_thumbnail};
 use crate::domain::visibility::{Level, Visibility};
 use crate::ports::{
-    DragUndo, ElementHandle, HiddenActionConsent, Input, Overlay, Pause, Rect, ScreenCapture, UiActions, UiTree,
+    Activity, DragUndo, ElementHandle, HiddenActionConsent, Input, Overlay, Pause, Rect, ScreenCapture, UiActions, UiTree,
     WindowInfo, WindowSource,
 };
 
@@ -471,11 +471,13 @@ impl Session {
                 ListedWindow { frontmost: front == Some(window.pid), window, thumbnail }
             })
             .collect();
+        self.glow(policy, Activity::Looking, None);
         Ok(listed)
     }
 
     pub fn observe(&self, policy: &AccessPolicy, request: ObserveRequest) -> Result<Observation, Error> {
         let seen = self.allowed(policy, request.window_id)?;
+        self.glow(policy, Activity::Looking, Some(&seen.window));
         if request.screenshot == Shot::Region {
             return self.zoom(&seen, &request);
         }
@@ -545,6 +547,8 @@ impl Session {
             // Checked on every poll: the window can close or go off screen meanwhile.
             let seen = self.allowed(policy, request.window_id)?;
             let window = &seen.window;
+            // On every poll, so the glow lasts as long as the wait.
+            self.glow(policy, Activity::Looking, Some(window));
             // The scale of the agent's last screenshot of this window, so its
             // x,y keep pointing at the same places, over what is visible now.
             let view = self.state.lock().unwrap().view;
@@ -696,6 +700,15 @@ impl Session {
             .filter(|s| (s.window_id, s.pid) == (window.id, window.pid) && s.shown.visibility == seen.visibility)
             .ok_or_else(|| Error::StaleRef(reference.to_string()))?;
         snapshot.shown.region.map_err(no_image_error)
+    }
+
+    /// Lets the user see that an agent is at work on a window, or with none
+    /// on all of them, unless they turned that off. Called once the policy
+    /// has allowed the window, so a refused call lights nothing.
+    pub(super) fn glow(&self, policy: &AccessPolicy, activity: Activity, window: Option<&WindowInfo>) {
+        if policy.activity_glow() {
+            self.ports.overlay.glow(activity, window.map(|w| w.frame));
+        }
     }
 
     /// A window the policy allows that is on screen, so it can be seen and acted on.
@@ -978,6 +991,35 @@ mod tests {
 
         let (session, _) = session_with(Fake { frontmost: Some(2), ..Fake::default() });
         assert!(!session.list_windows(&policy()).unwrap()[0].frontmost);
+    }
+
+    #[test]
+    fn the_screen_glows_for_allowed_windows_unless_the_user_turned_it_off() {
+        let (session, fake) = session();
+        let glows = || std::mem::take(&mut *fake.glows.lock().unwrap());
+        let frame = session.list_windows(&policy()).unwrap()[0].window.frame;
+        session.observe(&policy(), request(1, Shot::None, None)).unwrap();
+        let button = At::Element("e2".to_string());
+        session.click(&policy(), 1, &button, Button::Left, false, Mode::Auto, &|| false).unwrap();
+        assert_eq!(
+            glows(),
+            [(Activity::Looking, None), (Activity::Looking, Some(frame)), (Activity::Acting, Some(frame))]
+        );
+
+        // A window the agent may not see lights nothing.
+        assert!(session.observe(&policy(), request(2, Shot::None, None)).is_err());
+        assert!(session.activate(&policy(), 2).is_err());
+        assert_eq!(glows(), []);
+
+        let quiet = AccessPolicy::new(&Config {
+            allowed_apps: vec!["com.apple.TextEdit".to_string()],
+            activity_glow: false,
+            ..Config::default()
+        });
+        session.list_windows(&quiet).unwrap();
+        session.observe(&quiet, request(1, Shot::None, None)).unwrap();
+        session.activate(&quiet, 1).unwrap();
+        assert_eq!(glows(), []);
     }
 
     #[test]
@@ -1665,6 +1707,7 @@ mod tests {
         let both = AccessPolicy::new(&Config {
             allowed_apps: vec!["com.apple.TextEdit".to_string(), "com.apple.Notes".to_string()],
             visibility: [("com.apple.TextEdit".to_string(), strip), ("com.apple.Notes".to_string(), strip)].into(),
+            ..Config::default()
         });
         let (session, fake) = session_with(answering(Ok(false)));
         let refused = Err(Error::HiddenActionRefused);

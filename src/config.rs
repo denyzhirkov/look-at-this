@@ -11,16 +11,34 @@ use crate::domain::visibility::{Insets, Level, Visibility};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// Bundle ids of the apps the agent may see and control.
     #[serde(default)]
     pub allowed_apps: Vec<String>,
+    /// Whether the screen edges glow while an agent looks at or controls a
+    /// window. On unless the user turns it off, so it is written only then.
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    pub activity_glow: bool,
     /// How much of an app the agent sees, by bundle id; unlisted apps get
     /// their default. An entry for an app that is not allowed does nothing.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "visibility_table")]
     pub visibility: BTreeMap<String, Visibility>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { allowed_apps: Vec::new(), activity_glow: on(), visibility: BTreeMap::new() }
+    }
+}
+
+fn on() -> bool {
+    true
+}
+
+fn is_on(value: &bool) -> bool {
+    *value
 }
 
 /// The `[visibility."<bundle id>"]` tables: a flat entry per app. The level
@@ -129,6 +147,15 @@ mod tests {
     }
 
     #[test]
+    fn the_glow_is_on_unless_turned_off_and_written_only_then() {
+        assert!(toml::from_str::<Config>("allowed_apps = []").unwrap().activity_glow);
+        let off: Config = toml::from_str("activity_glow = false").unwrap();
+        assert!(!off.activity_glow);
+        assert_eq!(toml::to_string(&off).unwrap(), "allowed_apps = []\nactivity_glow = false\n");
+        assert_eq!(toml::from_str::<Config>(&toml::to_string(&off).unwrap()).unwrap(), off);
+    }
+
+    #[test]
     fn visibility_table_loads_back() {
         let path = temp_path("visibility");
         let figma = Visibility { level: Level::Title, insets: Insets { left: 0.2, ..Insets::default() } };
@@ -138,6 +165,7 @@ mod tests {
                 ("com.figma.Desktop".to_string(), figma),
                 ("com.google.Chrome".to_string(), Visibility::default()),
             ]),
+            ..Config::default()
         };
         save(&path, &config).unwrap();
         assert_eq!(

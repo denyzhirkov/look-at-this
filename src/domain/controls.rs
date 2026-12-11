@@ -7,7 +7,7 @@ use crate::domain::menu::{Found, find_title};
 use crate::domain::policy::AccessPolicy;
 use crate::domain::session::{Error, Session};
 use crate::domain::snapshot::one_line;
-use crate::ports::{ControlState, ElementHandle, LiveValue, MenuChoice, MenuOption, UiAction};
+use crate::ports::{Activity, ControlState, ElementHandle, LiveValue, MenuChoice, MenuOption, UiAction};
 
 const TOGGLE_ACCEPTS: &str = "\"on\" or \"off\"";
 const RADIO_ACCEPTS: &str =
@@ -56,6 +56,7 @@ impl Session {
     ) -> Result<String, Error> {
         self.ensure_running()?;
         let window = self.allowed_window(policy, window_id)?;
+        self.glow(policy, Activity::Acting, Some(&window));
         let handle = self.element(&window, reference)?;
         // The tree's value may be out of date; act only on what is there now.
         let state = self.ports.actions.control(handle).map_err(Error::System)?;

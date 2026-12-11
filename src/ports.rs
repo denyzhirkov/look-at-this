@@ -376,13 +376,28 @@ pub trait Input: Send + Sync {
     fn press_key(&self, pid: i32, combo: KeyCombo) -> PortResult<()>;
 }
 
-/// The agent's own cursor, drawn over the screen so the user can see where
-/// the agent is acting. It is only a picture: it never receives input and
-/// never appears in screenshots the agent gets.
+/// What an agent is doing with a window, for [`Overlay::glow`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Activity {
+    /// Reading it: listing, observing, waiting, listing a menu.
+    Looking,
+    /// Controlling it.
+    Acting,
+}
+
+/// What the server draws over the screen so the user can see what the agent
+/// is doing: its own cursor and a glow along the screen edges. They are only
+/// pictures: they never receive input and never appear in screenshots the
+/// agent gets.
 pub trait Overlay: Send + Sync {
     /// Shows the cursor acting at a screen point. Best effort: never blocks
     /// for long and never fails the action it accompanies.
     fn point_at(&self, point: Point);
+
+    /// Lights the edges of the display showing most of `at`, or of every
+    /// display, in the colour of the activity; the glow fades by itself soon
+    /// after the last call. Best effort, like [`Overlay::point_at`].
+    fn glow(&self, activity: Activity, at: Option<Rect>);
 }
 
 /// The user's emergency stop for everything the agent does to their apps.

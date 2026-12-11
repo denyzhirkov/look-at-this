@@ -1,4 +1,5 @@
-//! Which applications the agent may see and control, and how much of them.
+//! Which applications the agent may see and control, how much of them, and
+//! whether the user is shown that it does.
 
 use std::collections::HashMap;
 
@@ -53,6 +54,7 @@ pub enum Access {
 pub struct AccessPolicy {
     allowed: Vec<String>,
     visibility: HashMap<String, Visibility>,
+    activity_glow: bool,
 }
 
 impl AccessPolicy {
@@ -60,7 +62,14 @@ impl AccessPolicy {
         Self {
             allowed: config.allowed_apps.iter().map(|id| normalize(id)).collect(),
             visibility: config.visibility.iter().map(|(id, v)| (normalize(id), *v)).collect(),
+            activity_glow: config.activity_glow,
         }
+    }
+
+    /// Whether the user wants the screen edges to glow while an agent is at
+    /// work on a window.
+    pub fn activity_glow(&self) -> bool {
+        self.activity_glow
     }
 
     /// Bundle ids are compared case-insensitively, as macOS does.

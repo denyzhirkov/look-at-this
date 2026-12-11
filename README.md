@@ -20,6 +20,12 @@ has just built.
 - **The agent's cursor.** An orange arrow is drawn where each action lands, so
   you can see what the agent is doing. It is only a picture: clicks pass
   through it and it never appears in the agent's screenshots.
+- **The glow.** While an agent is at work on a window, the edges of the screen
+  that window is on glow teal: faintly while the agent only looks (`observe`,
+  `wait_for`, `list_windows`, listing a `menu`), more strongly while it acts.
+  It fades about two seconds after the agent's last call. Like the cursor it
+  is only a picture. To turn it off, put `activity_glow = false` at the top of
+  `~/.config/look-at-this/config.toml`, above any `[visibility]` table.
 
 ## Requirements
 

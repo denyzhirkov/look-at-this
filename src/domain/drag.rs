@@ -3,7 +3,7 @@
 use crate::domain::actions::{Aim, At};
 use crate::domain::policy::AccessPolicy;
 use crate::domain::session::{Error, Session};
-use crate::ports::{DragCancel, DragOutcome, DragUndo, Point, Rect};
+use crate::ports::{Activity, DragCancel, DragOutcome, DragUndo, Point, Rect};
 
 /// One end of a drag from its tool parameters: `ref`, or `x` with `y`.
 /// `end` names the end in the error.
@@ -32,6 +32,7 @@ impl Session {
         }
         self.ensure_running()?;
         let window = self.allowed_window(policy, window_id)?;
+        self.glow(policy, Activity::Acting, Some(&window));
         // Both ends are checked before the window is brought forward.
         let outside = |end| move |error| if error == Error::PointOutside { Error::DragOutside(end) } else { error };
         let from_aim = self.aim(&window, Some(from)).map_err(outside("from"))?;

@@ -8,7 +8,7 @@ use crate::domain::session::{Ports, Session};
 use crate::domain::session::{ObserveRequest, Shot};
 use crate::domain::visibility::Visibility;
 use crate::ports::{
-    Button, ControlState, DragCancel, DragOutcome, DragUndo, ElementHandle, HiddenActionConsent, Input, KeyCombo, LiveValue, MenuChoice, MenuItem, MenuKind, MenuOption, MenuStep,
+    Activity, Button, ControlState, DragCancel, DragOutcome, DragUndo, ElementHandle, HiddenActionConsent, Input, KeyCombo, LiveValue, MenuChoice, MenuItem, MenuKind, MenuOption, MenuStep,
     Overlay, Pause, Point, PortResult, Rect, ScreenCapture, UiAction, UiActions, UiNode, UiTree, UiTreeSnapshot,
     WindowInfo, WindowSource,
 };
@@ -44,6 +44,8 @@ pub struct Fake {
     pub pause_once_typing: bool,
     /// Where the agent's cursor was shown, in order.
     pub pointed: Mutex<Vec<Point>>,
+    /// Each glow along the screen edges, in order.
+    pub glows: Mutex<Vec<(Activity, Option<Rect>)>>,
     /// Every action and real-input call, in order.
     pub log: Mutex<Vec<String>>,
     /// Whether accessibility actions and text insertion succeed.
@@ -452,6 +454,10 @@ impl Overlay for Fake {
     fn point_at(&self, point: Point) {
         self.pointed.lock().unwrap().push(point);
     }
+
+    fn glow(&self, activity: Activity, at: Option<Rect>) {
+        self.glows.lock().unwrap().push((activity, at));
+    }
 }
 
 impl Pause for Fake {
@@ -519,5 +525,6 @@ pub fn policy_with(visibility: Visibility) -> AccessPolicy {
     AccessPolicy::new(&Config {
         allowed_apps: vec!["com.apple.TextEdit".to_string(), "com.apple.Terminal".to_string()],
         visibility: [("com.apple.TextEdit".to_string(), visibility)].into(),
+        ..Config::default()
     })
 }
