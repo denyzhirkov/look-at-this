@@ -20,6 +20,15 @@ has just built.
 - **The agent's cursor.** An orange arrow is drawn where each action lands, so
   you can see what the agent is doing. It is only a picture: clicks pass
   through it and it never appears in the agent's screenshots.
+- **A human pace.** Real input is fast by default: keys a few milliseconds
+  apart, the pointer jumping to its target and back. With `humanize =
+  "natural"` at the top of `~/.config/look-at-this/config.toml` (above any
+  `[visibility]` table) it goes at a person's speed, so you can follow it: keys
+  50 to 110 ms apart and unevenly, the pointer gliding along a slightly bent
+  path to its target and back to where you had it, drags and scrolls in small
+  uneven steps. `"slow"` is about half as fast. Only the first 200 characters
+  of a text are typed that way; the rest goes fast. Actions delivered through
+  accessibility use neither the pointer nor the keyboard and stay instant.
 - **The glow.** While an agent is at work on a window, the edges of the screen
   that window is on glow teal: faintly while the agent only looks (`observe`,
   `wait_for`, `list_windows`, listing a `menu`), more strongly while it acts.

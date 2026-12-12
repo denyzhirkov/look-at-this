@@ -3,6 +3,8 @@
 //! Errors are plain messages: the domain never branches on them, it only
 //! relays them to the agent.
 
+use serde::{Deserialize, Serialize};
+
 pub type PortResult<T> = Result<T, String>;
 
 /// A rectangle in points, origin at the top-left.
@@ -318,12 +320,28 @@ pub enum DragUndo {
     Escaped,
 }
 
+/// How fast real input is delivered: the user's `humanize` setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pace {
+    /// As fast as apps take it: keys a few milliseconds apart, the pointer
+    /// jumping to its target and back.
+    #[default]
+    Off,
+    /// At a person's speed, so the user can follow it: keys unevenly apart,
+    /// the pointer gliding along a slightly bent path, there and back.
+    Natural,
+    /// Like `Natural`, about half as fast.
+    Slow,
+}
+
 /// Real input, as a person would produce it.
 pub trait Input: Send + Sync {
     /// Brings the app, and that window of it, to the front. Returns once it
     /// is frontmost (at once if it already is); fails if it does not get there.
     fn activate(&self, pid: i32, window_id: u32) -> PortResult<()>;
-    /// Clicks at `point` with the real pointer, then puts the pointer back.
+    /// Clicks at `point` with the real pointer, then puts the pointer back,
+    /// moving it both ways as `pace` says.
     ///
     /// Returns `Ok(false)` and stops clicking unless `window_id` is the topmost
     /// window at that point, counting every app and system layer (menus,
@@ -332,14 +350,17 @@ pub trait Input: Send + Sync {
     /// itself reveal something (Dock, menu bar, hover popovers). For a double
     /// click refused at its second press, the first click has already landed
     /// on the window.
-    fn click(&self, window_id: u32, point: Point, button: Button, count: u8) -> PortResult<bool>;
+    fn click(&self, window_id: u32, point: Point, button: Button, count: u8, pace: Pace) -> PortResult<bool>;
     /// Scrolls at `point` by lines (positive `dy` reveals content further
     /// down, positive `dx` further right), then puts the pointer back.
-    /// Same topmost-window rule and `Ok(false)` as [`Input::click`].
-    fn scroll(&self, window_id: u32, point: Point, dx: i32, dy: i32) -> PortResult<bool>;
+    /// Same topmost-window rule and `Ok(false)` as [`Input::click`]. At a
+    /// human `pace` the lines go a few at a time, the rule is checked before
+    /// each lot, and `Ok(false)` can follow lots already scrolled.
+    fn scroll(&self, window_id: u32, point: Point, dx: i32, dy: i32, pace: Pace) -> PortResult<bool>;
     /// Presses the left button at `from`, moves the real pointer to `to` in
     /// small steps, releases it there, then puts the pointer back; about
-    /// 1.1 s in all.
+    /// 1.1 s in all with [`Pace::Off`], longer and in more, uneven steps at
+    /// a human `pace`.
     ///
     /// Every point of the path must be on a display, or nothing is pressed
     /// ([`DragOutcome::OffDisplay`]). The press follows the rule of
@@ -367,11 +388,13 @@ pub trait Input: Send + Sync {
         window_id: u32,
         from: Point,
         to: Point,
+        pace: Pace,
         stop: &dyn Fn() -> bool,
     ) -> PortResult<DragOutcome>;
-    /// Types text into the focused element of process `pid`. The keys go to
-    /// that process only, never to another app or to system-wide shortcuts.
-    fn type_text(&self, pid: i32, text: &str) -> PortResult<()>;
+    /// Types text into the focused element of process `pid`, its keys as far
+    /// apart as `pace` says. The keys go to that process only, never to
+    /// another app or to system-wide shortcuts.
+    fn type_text(&self, pid: i32, text: &str, pace: Pace) -> PortResult<()>;
     /// Presses a key combination, delivered like [`Input::type_text`].
     fn press_key(&self, pid: i32, combo: KeyCombo) -> PortResult<()>;
 }

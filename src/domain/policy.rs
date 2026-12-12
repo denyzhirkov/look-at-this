@@ -1,10 +1,11 @@
 //! Which applications the agent may see and control, how much of them, and
-//! whether the user is shown that it does.
+//! how the user wants that shown and paced.
 
 use std::collections::HashMap;
 
 use crate::config::Config;
 use crate::domain::visibility::{self, Visibility};
+use crate::ports::Pace;
 
 /// Apps the agent must never control, even if the user allowlists them.
 ///
@@ -55,6 +56,7 @@ pub struct AccessPolicy {
     allowed: Vec<String>,
     visibility: HashMap<String, Visibility>,
     activity_glow: bool,
+    pace: Pace,
 }
 
 impl AccessPolicy {
@@ -63,7 +65,13 @@ impl AccessPolicy {
             allowed: config.allowed_apps.iter().map(|id| normalize(id)).collect(),
             visibility: config.visibility.iter().map(|(id, v)| (normalize(id), *v)).collect(),
             activity_glow: config.activity_glow,
+            pace: config.humanize,
         }
+    }
+
+    /// How fast the user wants real input delivered.
+    pub fn pace(&self) -> Pace {
+        self.pace
     }
 
     /// Whether the user wants the screen edges to glow while an agent is at

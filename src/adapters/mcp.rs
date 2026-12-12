@@ -391,8 +391,14 @@ impl Server {
                        Tries accessibility first, which does not use the keyboard; the result says \
                        how the text was delivered. For Enter, shortcuts and other keys use press_key."
     )]
-    fn type_text(&self, Parameters(p): Parameters<TypeTextParams>) -> CallToolResult {
-        self.act(|session, policy| {
+    async fn type_text(
+        &self,
+        Parameters(p): Parameters<TypeTextParams>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        // On a blocking thread: at the user's humanize pace typing takes a
+        // while. It does not ask the user anything, so it is not cancelled.
+        self.act_blocking(context, move |session, policy, _| {
             session.type_text(
                 policy,
                 p.window_id,
@@ -402,6 +408,7 @@ impl Server {
                 mode(p.mode),
             )
         })
+        .await
     }
 
     #[tool(

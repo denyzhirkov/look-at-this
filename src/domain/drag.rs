@@ -62,7 +62,7 @@ impl Session {
             return Err(Error::DragSamePoint);
         }
         let stop = || self.ports.pause.is_paused();
-        match self.input()?.drag(window.pid, window.id, start, end, &stop).map_err(Error::System)? {
+        match self.input()?.drag(window.pid, window.id, start, end, policy.pace(), &stop).map_err(Error::System)? {
             DragOutcome::Dropped => {
                 self.ports.overlay.point_at(start);
                 self.ports.overlay.point_at(end);

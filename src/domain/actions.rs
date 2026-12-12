@@ -8,7 +8,7 @@ use crate::domain::snapshot::one_line;
 use crate::domain::viewport::{clamp_to_window, intersect};
 use crate::domain::visibility::Visibility;
 use crate::ports::{
-    Activity, Button, ElementHandle, Input, Key, KeyCombo, Modifiers, Point, Rect, UiAction, WindowInfo,
+    Activity, Button, ElementHandle, Input, Key, KeyCombo, Modifiers, Pace, Point, Rect, UiAction, WindowInfo,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +52,12 @@ impl Aim<'_> {
 
 /// Characters typed between two checks of the emergency stop.
 const TYPING_PORTION: usize = 40;
+/// A portion of text typed at a human pace: about a second's worth, so the
+/// emergency stop still takes effect at once.
+const HUMAN_PORTION: usize = 8;
+/// How much of a text is typed at a human pace, about 20 s of it (40 s when
+/// slow); the rest goes as fast as without it.
+const HUMAN_CHARS: usize = 200;
 
 const SELECT_ALL: KeyCombo = KeyCombo {
     modifiers: Modifiers { cmd: true, ctrl: false, alt: false, shift: false },
@@ -91,7 +97,7 @@ impl Session {
             }
         }
         let point = self.real_target(&window, Some(at), mode, cancelled)?;
-        self.real_click(&window, point, button, if double { 2 } else { 1 })?;
+        self.real_click(&window, point, button, if double { 2 } else { 1 }, policy.pace())?;
         Ok(format!(
             "clicked with the real pointer; {} was brought to the front",
             window.app_name
@@ -130,7 +136,7 @@ impl Session {
                 // A ref never aims at a hidden part, so nothing is asked.
                 let at = At::Element(reference.to_string());
                 let point = self.real_target(&window, Some(&at), mode, &|| false)?;
-                self.real_click(&window, point, Button::Left, 1)?;
+                self.real_click(&window, point, Button::Left, 1, policy.pace())?;
             }
             None => {
                 if mode == Mode::Background {
@@ -142,11 +148,18 @@ impl Session {
         if replace {
             self.input()?.press_key(window.pid, SELECT_ALL).map_err(Error::System)?;
         }
-        // In portions, so the emergency stop can cut a long text short.
+        // In portions, so the emergency stop can cut a long text short. Only
+        // the start of a long text goes at a human pace, in smaller portions:
+        // a call must not take minutes.
         let chars: Vec<char> = text.chars().collect();
-        for portion in chars.chunks(TYPING_PORTION) {
-            let portion: String = portion.iter().collect();
-            self.input()?.type_text(window.pid, &portion).map_err(Error::System)?;
+        let pace = policy.pace();
+        let human = if pace == Pace::Off { 0 } else { chars.len().min(HUMAN_CHARS) };
+        let (start, rest) = chars.split_at(human);
+        for (chars, size, pace) in [(start, HUMAN_PORTION, pace), (rest, TYPING_PORTION, Pace::Off)] {
+            for portion in chars.chunks(size) {
+                let portion: String = portion.iter().collect();
+                self.input()?.type_text(window.pid, &portion, pace).map_err(Error::System)?;
+            }
         }
         Ok(format!(
             "typed with real key events at the cursor; {} was brought to the front",
@@ -180,7 +193,7 @@ impl Session {
         let window = self.allowed_window(policy, window_id)?;
         self.glow(policy, Activity::Acting, Some(&window));
         let point = self.real_target(&window, at, Mode::Auto, cancelled)?;
-        if !self.input()?.scroll(window.id, point, dx, dy).map_err(Error::System)? {
+        if !self.input()?.scroll(window.id, point, dx, dy, policy.pace()).map_err(Error::System)? {
             return Err(Error::Covered);
         }
         self.ports.overlay.point_at(point);
@@ -241,8 +254,8 @@ impl Session {
         }
     }
 
-    fn real_click(&self, window: &WindowInfo, point: Point, button: Button, count: u8) -> Result<(), Error> {
-        match self.input()?.click(window.id, point, button, count).map_err(Error::System)? {
+    fn real_click(&self, window: &WindowInfo, point: Point, button: Button, count: u8, pace: Pace) -> Result<(), Error> {
+        match self.input()?.click(window.id, point, button, count, pace).map_err(Error::System)? {
             true => {
                 self.ports.overlay.point_at(point);
                 Ok(())
@@ -351,6 +364,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
     use crate::domain::testing::{Fake, observed, policy, session_with};
 
     const SAVE: &str = "e2";
@@ -556,6 +570,33 @@ mod tests {
                 "type pid 1 \"yo\"",
             ]
         );
+    }
+
+    #[test]
+    fn real_input_goes_at_the_pace_the_user_asks_for() {
+        let human = AccessPolicy::new(&Config {
+            allowed_apps: vec!["com.apple.TextEdit".to_string()],
+            humanize: Pace::Natural,
+            ..Config::default()
+        });
+        let (session, fake) = observed(Fake::default());
+        let text = "x".repeat(HUMAN_CHARS + 50);
+        session.type_text(&human, 1, Some(SAVE), &text, false, Mode::Auto).unwrap();
+        session.scroll(&human, 1, None, 0, 3, &|| false).unwrap();
+        let log = fake.log();
+        assert_eq!(log[..2], ["activate pid 1 window 1", "click 350,170 Left x1 at a natural pace"]);
+        // The start in small portions at the user's pace, the rest as without it.
+        let typed: Vec<&str> = log.iter().filter(|line| line.starts_with("type")).map(|line| line.as_str()).collect();
+        let portion = |chars| format!("type pid 1 {:?}", "x".repeat(chars));
+        assert_eq!(typed.len(), HUMAN_CHARS / HUMAN_PORTION + 2);
+        assert!(typed[..25].iter().all(|line| *line == portion(HUMAN_PORTION) + " at a natural pace"));
+        assert_eq!(typed[25..], [portion(40), portion(10)]);
+        assert_eq!(log.last().unwrap(), "scroll 1100,550 by 0,3 at a natural pace");
+
+        // Accessibility uses neither the keyboard nor the pointer, so it has no pace.
+        let (session, fake) = observed(Fake { accessible: true, ..Fake::default() });
+        session.type_text(&human, 1, Some(SAVE), "hi", true, Mode::Auto).unwrap();
+        assert_eq!(fake.log(), ["ax insert 107 \"hi\" replace=true"]);
     }
 
     #[test]

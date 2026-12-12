@@ -9,7 +9,7 @@ use crate::domain::session::{ObserveRequest, Shot};
 use crate::domain::visibility::Visibility;
 use crate::ports::{
     Activity, Button, ControlState, DragCancel, DragOutcome, DragUndo, ElementHandle, HiddenActionConsent, Input, KeyCombo, LiveValue, MenuChoice, MenuItem, MenuKind, MenuOption, MenuStep,
-    Overlay, Pause, Point, PortResult, Rect, ScreenCapture, UiAction, UiActions, UiNode, UiTree, UiTreeSnapshot,
+    Overlay, Pace, Pause, Point, PortResult, Rect, ScreenCapture, UiAction, UiActions, UiNode, UiTree, UiTreeSnapshot,
     WindowInfo, WindowSource,
 };
 
@@ -399,28 +399,36 @@ impl Input for Fake {
         Ok(())
     }
 
-    fn click(&self, window_id: u32, point: Point, button: Button, count: u8) -> PortResult<bool> {
+    fn click(&self, window_id: u32, point: Point, button: Button, count: u8, pace: Pace) -> PortResult<bool> {
         assert_eq!(window_id, 1, "real input must name the access-checked window");
         if !self.covered {
-            self.record(format!("click {},{} {button:?} x{count}", point.x, point.y));
+            self.record(format!("click {},{} {button:?} x{count}{}", point.x, point.y, paced(pace)));
         }
         Ok(!self.covered)
     }
 
-    fn scroll(&self, window_id: u32, point: Point, dx: i32, dy: i32) -> PortResult<bool> {
+    fn scroll(&self, window_id: u32, point: Point, dx: i32, dy: i32, pace: Pace) -> PortResult<bool> {
         assert_eq!(window_id, 1, "real input must name the access-checked window");
         if !self.covered {
-            self.record(format!("scroll {},{} by {dx},{dy}", point.x, point.y));
+            self.record(format!("scroll {},{} by {dx},{dy}{}", point.x, point.y, paced(pace)));
         }
         Ok(!self.covered)
     }
 
-    fn drag(&self, pid: i32, window_id: u32, from: Point, to: Point, stop: &dyn Fn() -> bool) -> PortResult<DragOutcome> {
+    fn drag(
+        &self,
+        pid: i32,
+        window_id: u32,
+        from: Point,
+        to: Point,
+        pace: Pace,
+        stop: &dyn Fn() -> bool,
+    ) -> PortResult<DragOutcome> {
         assert_eq!((pid, window_id), (1, 1), "real input must name the access-checked window");
         if self.covered {
             return Ok(DragOutcome::NotOnTop);
         }
-        self.record(format!("drag {},{} -> {},{}", from.x, from.y, to.x, to.y));
+        self.record(format!("drag {},{} -> {},{}{}", from.x, from.y, to.x, to.y, paced(pace)));
         if self.pause_once_dragging {
             *self.paused.lock().unwrap() = true;
         }
@@ -431,8 +439,8 @@ impl Input for Fake {
         Ok(self.drag_outcome.unwrap_or(DragOutcome::Dropped))
     }
 
-    fn type_text(&self, pid: i32, text: &str) -> PortResult<()> {
-        self.record(format!("type pid {pid} {text:?}"));
+    fn type_text(&self, pid: i32, text: &str, pace: Pace) -> PortResult<()> {
+        self.record(format!("type pid {pid} {text:?}{}", paced(pace)));
         if self.pause_once_typing {
             *self.paused.lock().unwrap() = true;
         }
@@ -447,6 +455,15 @@ impl Input for Fake {
             .collect();
         self.record(format!("key pid {pid} {mods}{:?}", combo.key));
         Ok(())
+    }
+}
+
+/// How the log marks real input at a human pace; nothing with [`Pace::Off`].
+fn paced(pace: Pace) -> &'static str {
+    match pace {
+        Pace::Off => "",
+        Pace::Natural => " at a natural pace",
+        Pace::Slow => " at a slow pace",
     }
 }
 

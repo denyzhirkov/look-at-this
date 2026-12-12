@@ -8,6 +8,7 @@ use std::{env, fs, io};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::visibility::{Insets, Level, Visibility};
+use crate::ports::Pace;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -21,6 +22,9 @@ pub struct Config {
     /// window. On unless the user turns it off, so it is written only then.
     #[serde(default = "on", skip_serializing_if = "is_on")]
     pub activity_glow: bool,
+    /// Whether real typing and pointer moves go at a person's speed.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub humanize: Pace,
     /// How much of an app the agent sees, by bundle id; unlisted apps get
     /// their default. An entry for an app that is not allowed does nothing.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "visibility_table")]
@@ -29,7 +33,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { allowed_apps: Vec::new(), activity_glow: on(), visibility: BTreeMap::new() }
+        Self { allowed_apps: Vec::new(), activity_glow: on(), humanize: Pace::Off, visibility: BTreeMap::new() }
     }
 }
 
@@ -39,6 +43,10 @@ fn on() -> bool {
 
 fn is_on(value: &bool) -> bool {
     *value
+}
+
+fn is_off(pace: &Pace) -> bool {
+    *pace == Pace::Off
 }
 
 /// The `[visibility."<bundle id>"]` tables: a flat entry per app. The level
@@ -153,6 +161,18 @@ mod tests {
         assert!(!off.activity_glow);
         assert_eq!(toml::to_string(&off).unwrap(), "allowed_apps = []\nactivity_glow = false\n");
         assert_eq!(toml::from_str::<Config>(&toml::to_string(&off).unwrap()).unwrap(), off);
+    }
+
+    #[test]
+    fn humanize_is_off_unless_set_and_written_only_then() {
+        assert_eq!(toml::from_str::<Config>("allowed_apps = []").unwrap().humanize, Pace::Off);
+        for (text, pace) in [("off", Pace::Off), ("natural", Pace::Natural), ("slow", Pace::Slow)] {
+            assert_eq!(toml::from_str::<Config>(&format!("humanize = \"{text}\"")).unwrap().humanize, pace);
+        }
+        assert!(toml::from_str::<Config>("humanize = \"fast\"").is_err());
+        assert!(toml::from_str::<Config>("humanize = true").is_err());
+        let slow = Config { humanize: Pace::Slow, ..Config::default() };
+        assert_eq!(toml::to_string(&slow).unwrap(), "allowed_apps = []\nhumanize = \"slow\"\n");
     }
 
     #[test]
