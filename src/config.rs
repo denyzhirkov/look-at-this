@@ -22,8 +22,9 @@ pub struct Config {
     /// window. On unless the user turns it off, so it is written only then.
     #[serde(default = "on", skip_serializing_if = "is_on")]
     pub activity_glow: bool,
-    /// Whether real typing and pointer moves go at a person's speed.
-    #[serde(default, skip_serializing_if = "is_off")]
+    /// Whether real typing and pointer moves go at a person's speed. They do
+    /// unless the user says otherwise, so it is written only then.
+    #[serde(default, skip_serializing_if = "is_natural")]
     pub humanize: Pace,
     /// How much of an app the agent sees, by bundle id; unlisted apps get
     /// their default. An entry for an app that is not allowed does nothing.
@@ -33,7 +34,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { allowed_apps: Vec::new(), activity_glow: on(), humanize: Pace::Off, visibility: BTreeMap::new() }
+        Self { allowed_apps: Vec::new(), activity_glow: on(), humanize: Pace::Natural, visibility: BTreeMap::new() }
     }
 }
 
@@ -45,8 +46,8 @@ fn is_on(value: &bool) -> bool {
     *value
 }
 
-fn is_off(pace: &Pace) -> bool {
-    *pace == Pace::Off
+fn is_natural(pace: &Pace) -> bool {
+    *pace == Pace::Natural
 }
 
 /// The `[visibility."<bundle id>"]` tables: a flat entry per app. The level
@@ -164,8 +165,8 @@ mod tests {
     }
 
     #[test]
-    fn humanize_is_off_unless_set_and_written_only_then() {
-        assert_eq!(toml::from_str::<Config>("allowed_apps = []").unwrap().humanize, Pace::Off);
+    fn humanize_is_natural_unless_set_and_written_only_then() {
+        assert_eq!(toml::from_str::<Config>("allowed_apps = []").unwrap().humanize, Pace::Natural);
         for (text, pace) in [("off", Pace::Off), ("natural", Pace::Natural), ("slow", Pace::Slow)] {
             assert_eq!(toml::from_str::<Config>(&format!("humanize = \"{text}\"")).unwrap().humanize, pace);
         }
@@ -173,6 +174,9 @@ mod tests {
         assert!(toml::from_str::<Config>("humanize = true").is_err());
         let slow = Config { humanize: Pace::Slow, ..Config::default() };
         assert_eq!(toml::to_string(&slow).unwrap(), "allowed_apps = []\nhumanize = \"slow\"\n");
+        let off = Config { humanize: Pace::Off, ..Config::default() };
+        assert_eq!(toml::to_string(&off).unwrap(), "allowed_apps = []\nhumanize = \"off\"\n");
+        assert_eq!(toml::to_string(&Config::default()).unwrap(), "allowed_apps = []\n");
     }
 
     #[test]

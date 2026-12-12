@@ -530,9 +530,11 @@ pub fn session_with(fake: Fake) -> (Session, Arc<Fake>) {
 }
 
 /// Terminal is allowlisted on purpose: the hard denylist must still win.
+/// Real input is at full speed, so the log shows the plain actions.
 pub fn policy() -> AccessPolicy {
     AccessPolicy::new(&Config {
         allowed_apps: vec!["com.apple.TextEdit".to_string(), "com.apple.Terminal".to_string()],
+        humanize: Pace::Off,
         ..Config::default()
     })
 }
@@ -542,6 +544,7 @@ pub fn policy_with(visibility: Visibility) -> AccessPolicy {
     AccessPolicy::new(&Config {
         allowed_apps: vec!["com.apple.TextEdit".to_string(), "com.apple.Terminal".to_string()],
         visibility: [("com.apple.TextEdit".to_string(), visibility)].into(),
+        humanize: Pace::Off,
         ..Config::default()
     })
 }

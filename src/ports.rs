@@ -326,10 +326,10 @@ pub enum DragUndo {
 pub enum Pace {
     /// As fast as apps take it: keys a few milliseconds apart, the pointer
     /// jumping to its target and back.
-    #[default]
     Off,
     /// At a person's speed, so the user can follow it: keys unevenly apart,
     /// the pointer gliding along a slightly bent path, there and back.
+    #[default]
     Natural,
     /// Like `Natural`, about half as fast.
     Slow,
