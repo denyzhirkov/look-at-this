@@ -17,7 +17,7 @@ has just built.
   element cannot do that, the server falls back to real input: it brings the
   app to the front, clicks with the real pointer and puts the pointer back.
   Each result says which way the action was delivered.
-- **The agent's cursor.** An orange arrow is drawn where each action lands, so
+- **The agent's cursor.** A teal arrow is drawn where each action lands, so
   you can see what the agent is doing. It is only a picture: clicks pass
   through it and it never appears in the agent's screenshots.
 - **A human pace.** Real input goes at a person's speed, so you can follow it:

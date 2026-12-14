@@ -37,12 +37,15 @@ const IDLE: Duration = Duration::from_secs(2);
 /// More displays than this are not lit.
 const MAX_DISPLAYS: usize = 16;
 
+/// The agent's colour (sRGB): the glow while it acts, and its cursor.
+pub(super) const TEAL: (f64, f64, f64) = (0.0, 0.85, 0.78);
+
 /// The colour (sRGB) and the opacity of the glow: a faint teal for looking,
 /// a stronger one for acting.
 fn style(activity: Activity) -> ((f64, f64, f64), f64) {
     match activity {
         Activity::Looking => ((0.45, 0.90, 0.85), 0.5),
-        Activity::Acting => ((0.0, 0.85, 0.78), 1.0),
+        Activity::Acting => (TEAL, 1.0),
     }
 }
 

@@ -79,7 +79,8 @@ impl Cursor {
         let window = click_through_window(mtm, bounds.size);
         window.setHasShadow(false);
 
-        let orange = CGColor::new_srgb(1.0, 0.42, 0.0, 1.0);
+        let (red, green, blue) = super::glow::TEAL;
+        let teal = CGColor::new_srgb(red, green, blue, 1.0);
         let centre = SIZE / 2.0;
         let root = CALayer::new();
         let ring = CALayer::new();
@@ -87,7 +88,7 @@ impl Cursor {
         ring.setPosition(CGPoint::new(centre, centre));
         ring.setCornerRadius(RING_RADIUS);
         ring.setBorderWidth(3.0);
-        ring.setBorderColor(Some(&orange));
+        ring.setBorderColor(Some(&teal));
         ring.setOpacity(0.0);
         root.addSublayer(&ring);
 
@@ -100,7 +101,7 @@ impl Cursor {
         unsafe { CGMutablePath::add_lines(Some(&path), ptr::null(), points.as_ptr(), points.len()) };
         CGMutablePath::close_subpath(Some(&path));
         arrow.setPath(Some(&path));
-        arrow.setFillColor(Some(&orange));
+        arrow.setFillColor(Some(&teal));
         arrow.setStrokeColor(Some(&CGColor::new_srgb(1.0, 1.0, 1.0, 1.0)));
         arrow.setLineWidth(1.5);
         arrow.setShadowColor(Some(&CGColor::new_srgb(0.0, 0.0, 0.0, 1.0)));
