@@ -16,9 +16,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-graphics", "CGImageDestination"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "CAAnimation", "CABase", "CALayer", "CAMediaTiming", "CAMediaTimingFunction", "CAShapeLayer"] }
 objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics", "SCError", "SCScreenshotManager", "SCShareableContent", "SCStream"] }
-rmcp = { version = "3.10.0", features = ["server", "transport-io", "macros", "schemars"] }
+rmcp = { version = "3.10.0", features = ["server", "macros", "schemars"] }
 serde = { version = "1.0.229", features = ["derive"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
 toml = "1.2.1"
 
 # A panic anywhere ends the process: the AppKit event loop would otherwise keep

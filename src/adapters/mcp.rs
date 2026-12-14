@@ -11,10 +11,13 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::service::RequestContext;
-use rmcp::transport::stdio;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
+use tokio::io::AsyncWriteExt;
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::mpsc;
 
+use super::endpoint::HELLO;
 use crate::config;
 use crate::domain::doctor;
 use crate::domain::policy::AccessPolicy;
@@ -28,6 +31,7 @@ const DEFAULT_MAX_EDGE: u32 = 1280;
 const DEFAULT_WAIT_MS: u64 = 5000;
 const MAX_WAIT_MS: u64 = 30_000;
 const WAIT_POLL: Duration = Duration::from_millis(250);
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
 #[derive(Clone)]
 pub struct Server {
@@ -579,15 +583,106 @@ fn failure(message: String) -> CallToolResult {
 )]
 impl ServerHandler for Server {}
 
-pub async fn serve(server: Server) -> Result<(), Box<dyn Error + Send + Sync>> {
-    server.serve(stdio()).await?.waiting().await?;
+/// Serves every client that connects, each with a server of its own from
+/// `new_server`, and returns once there has been no client for `idle`: the
+/// process should not hold its macOS permissions with nobody to use them.
+pub async fn serve(
+    listener: std::os::unix::net::UnixListener,
+    owner: u32,
+    idle: Duration,
+    new_server: impl Fn() -> Server,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    listener.set_nonblocking(true)?;
+    let listener = UnixListener::from_std(listener)?;
+    let (left, mut leaving) = mpsc::unbounded_channel();
+    let mut clients = 0usize;
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) if stream.peer_cred().is_ok_and(|peer| peer.uid() == owner) => {
+                    clients += 1;
+                    let (server, left) = (new_server(), left.clone());
+                    tokio::spawn(async move {
+                        if let Err(error) = client(stream, server).await {
+                            eprintln!("a client's session ended badly: {error}");
+                        }
+                        let _ = left.send(());
+                    });
+                }
+                Ok(_) => eprintln!("refused a connection: not known to be this user's"),
+                Err(error) => {
+                    eprintln!("cannot accept a connection: {error}");
+                    tokio::time::sleep(ACCEPT_RETRY).await;
+                }
+            },
+            Some(()) = leaving.recv() => clients -= 1,
+            // Started anew on every turn of the loop, so it counts from the
+            // moment the last client left.
+            () = tokio::time::sleep(idle), if clients == 0 => return Ok(()),
+        }
+    }
+}
+
+/// One client's whole session. Greeted here, after being counted, so a proxy
+/// that reads the greeting knows this server will not exit under it.
+async fn client(mut stream: UnixStream, server: Server) -> Result<(), Box<dyn Error + Send + Sync>> {
+    stream.write_all(HELLO).await?;
+    server.serve(stream).await?.waiting().await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::testing;
     use crate::ports::{Rect, WindowInfo};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::MetadataExt;
+
+    struct Granted;
+
+    impl Permissions for Granted {
+        fn screen_recording(&self) -> bool {
+            true
+        }
+        fn accessibility(&self) -> bool {
+            true
+        }
+    }
+
+    /// Connects, expects the greeting, and has one request answered.
+    fn talk(socket: &std::path::Path) -> std::os::unix::net::UnixStream {
+        let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        let request = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#;
+        writeln!(stream, "{request}").unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap().as_bytes(), HELLO.trim_ascii_end());
+        assert!(lines.next().unwrap().unwrap().contains(r#""name":"look-at-this""#));
+        stream
+    }
+
+    #[test]
+    fn clients_are_served_side_by_side_and_the_server_ends_once_all_have_left() {
+        let socket = PathBuf::from(format!("/tmp/lat-mcp-{}.sock", std::process::id()));
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let owner = std::fs::metadata(&socket).unwrap().uid();
+        let new_server = || Server::new(Arc::new(Granted), testing::session().0, PathBuf::from("/nonexistent"));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let served = std::thread::spawn(move || {
+            runtime.block_on(serve(listener, owner, Duration::from_millis(200), new_server)).unwrap()
+        });
+
+        let first = talk(&socket);
+        let second = talk(&socket);
+        drop(first);
+        // Well past the idle time: one client is enough to keep the server.
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!served.is_finished());
+        drop(talk(&socket));
+        drop(second);
+        served.join().unwrap();
+        std::fs::remove_file(socket).unwrap();
+    }
 
     fn listed(frontmost: bool, thumbnail: bool, on_screen: bool) -> ListedWindow {
         let window = WindowInfo {

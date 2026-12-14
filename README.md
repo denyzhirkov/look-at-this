@@ -39,7 +39,7 @@ has just built.
 ## Requirements
 
 - macOS 14 or later (developed and tested on macOS 26, Apple silicon).
-- Rust 1.88 or later to build.
+- Rust 1.89 or later to build.
 
 ## Install
 
@@ -53,12 +53,25 @@ Register the binary with your MCP client. For Claude Code:
 claude mcp add look-at-this /path/to/look-at-this/target/release/look-at-this
 ```
 
+Any number of clients can use it at once. The command each client launches is
+only a pipe: the first one starts a single shared server in the background
+(`look-at-this serve`), the others connect to it through a socket in
+`~/.config/look-at-this/`, and the server exits ten seconds after its last
+client has left. Each client has its own refs; the emergency stop, the cursor
+and the glow are shared. What the server would print goes to
+`~/.config/look-at-this/server.log`. After rebuilding, close every client so
+that the old server exits and the new one is started.
+
 ### Permissions
 
 The server needs **Screen & System Audio Recording** and **Accessibility**
 (System Settings → Privacy & Security). macOS grants these to the app that
 launches the server — your terminal or agent host — not to the binary itself.
-The `doctor` tool reports what is missing.
+With several hosts in use at once, that is the one whose client started the
+shared server. The `doctor` tool reports what is missing.
+
+While the shared server runs, any program running as you can connect to its
+socket and use it with those permissions, within the list of allowed apps.
 
 ### Allow apps
 
