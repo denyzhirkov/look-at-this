@@ -18,8 +18,8 @@ pub struct Config {
     /// Bundle ids of the apps the agent may see and control.
     #[serde(default)]
     pub allowed_apps: Vec<String>,
-    /// Whether the screen edges glow while an agent looks at or controls a
-    /// window. On unless the user turns it off, so it is written only then.
+    /// Whether what an agent may see of a window glows while it looks at or
+    /// controls it. On unless the user turns it off, so it is written only then.
     #[serde(default = "on", skip_serializing_if = "is_on")]
     pub activity_glow: bool,
     /// Whether real typing and pointer moves go at a person's speed. They do

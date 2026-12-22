@@ -1,13 +1,11 @@
-//! The glow along a display's edges that tells the user an agent is at work.
+//! The glow around what the agent may see of a window, which tells the user
+//! an agent is at work there.
 //!
 //! Like the cursor (`overlay.rs`) it lives on the main thread, in one
-//! click-through window per display, made when the display is first lit.
+//! click-through window made on first use, laid exactly over what is outlined.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use std::cell::{Cell, OnceCell};
 use std::ptr;
-use std::rc::Rc;
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -16,17 +14,18 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSAnimatablePropertyContainer, NSWindow};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGColor, CGDisplayBounds, CGError, CGGetActiveDisplayList, CGMutablePath};
+use objc2_core_graphics::{CGColor, CGMutablePath};
 use objc2_quartz_core::{CALayer, CAShapeLayer};
 
 use super::overlay::{animate, click_through_window, main_display_height};
 use crate::ports::{Activity, Rect};
 
-/// Width of the band around the display whose shadow is the glow. All but
-/// its inner `LINE` points lie outside the display, so that the glow starts
-/// at half strength right at the edge instead of thinning out from a line.
+/// Width of the band around the outlined part whose shadow is the glow. All
+/// but its inner `LINE` points lie outside the part, where the window cuts
+/// them off, so that the glow starts at half strength right at the edge
+/// instead of thinning out from a line.
 const BAND: f64 = 26.0;
-/// Width of the part of the band the display shows: a thin line on the edge.
+/// Width of the part of the band that shows: a thin line on the edge.
 const LINE: f64 = 2.0;
 /// How far the glow reaches in from the line.
 const BLUR: f64 = 20.0;
@@ -34,8 +33,6 @@ const APPEAR_SECS: f64 = 0.25;
 const FADE_SECS: f64 = 0.6;
 /// How long the glow stays after the agent's last call before it fades.
 const IDLE: Duration = Duration::from_secs(2);
-/// More displays than this are not lit.
-const MAX_DISPLAYS: usize = 16;
 
 /// The agent's colour (sRGB): the glow while it acts, and its cursor.
 pub(super) const TEAL: (f64, f64, f64) = (0.0, 0.85, 0.78);
@@ -49,43 +46,29 @@ fn style(activity: Activity) -> ((f64, f64, f64), f64) {
     }
 }
 
-/// Lights the display showing most of `at`, or every display. Only queues
-/// the work on the main thread.
-pub(super) fn show(activity: Activity, at: Option<Rect>) {
+/// Outlines `at`, given in the ports' space. Only queues the work on the
+/// main thread.
+pub(super) fn show(activity: Activity, at: Rect) {
     DispatchQueue::main().exec_async(move || {
-        let Some(mtm) = MainThreadMarker::new() else { return };
-        let displays = displays();
-        let lit = match at {
-            Some(frame) => display_of(frame, &displays).into_iter().collect(),
-            None => displays,
-        };
-        let main_height = main_display_height();
-        for (id, bounds) in lit {
-            let made = EDGES.with_borrow_mut(|edges| {
-                if let Entry::Vacant(new) = edges.entry(id) {
-                    new.insert(Rc::new(Edge::new(mtm)?));
-                }
-                edges.get(&id).cloned()
-            });
-            if let Some(edge) = made {
-                edge.show(id, activity, appkit_frame(bounds, main_height));
-            }
-        }
+        let frame = appkit_frame(at, main_display_height());
+        with_edge(|edge| edge.show(activity, frame));
     });
 }
 
 thread_local! {
-    /// By display id. Lives on the main thread: only `show` and the fades it
-    /// schedules there reach it.
-    static EDGES: RefCell<HashMap<u32, Rc<Edge>>> = RefCell::new(HashMap::new());
+    /// Lives on the main thread: `with_edge` reaches it only there.
+    static EDGE: OnceCell<Option<Edge>> = const { OnceCell::new() };
 }
 
-/// Runs `act` on the glow of a display, if it has one. The map is not
-/// borrowed meanwhile.
-fn with_edge(id: u32, act: impl FnOnce(&Edge)) {
-    if let Some(edge) = EDGES.with_borrow(|edges| edges.get(&id).cloned()) {
-        act(&edge);
-    }
+/// Runs `act` on the glow, creating it on first use. Does nothing off the
+/// main thread or if AppKit could not make the window.
+fn with_edge(act: impl FnOnce(&Edge)) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    EDGE.with(|edge| {
+        if let Some(edge) = edge.get_or_init(|| Edge::new(mtm)) {
+            act(edge);
+        }
+    });
 }
 
 struct Edge {
@@ -119,12 +102,12 @@ impl Edge {
         Some(Self { window, line, shown: Cell::new(0) })
     }
 
-    /// Lights the display whose AppKit frame is `frame`.
-    fn show(&self, id: u32, activity: Activity, frame: CGRect) {
+    /// Outlines the part of the screen whose AppKit frame is `frame`.
+    fn show(&self, activity: Activity, frame: CGRect) {
         let shown = self.shown.get() + 1;
         self.shown.set(shown);
         let window = &self.window;
-        // Every time: the display may have been resized or moved since.
+        // Every time: the window may have been resized or moved since.
         window.setFrame_display(frame, false);
         // The layer reaches past the window by the hidden part of the band,
         // whose middle runs half a band inside the layer's edges.
@@ -149,18 +132,18 @@ impl Edge {
         // Also cancels a fade in progress.
         animate(APPEAR_SECS, || window.animator().setAlphaValue(opacity), None);
         if let Ok(when) = DispatchTime::try_from(Duration::from_secs_f64(APPEAR_SECS) + IDLE) {
-            let _ = DispatchQueue::main().after(when, move || with_edge(id, |edge| edge.fade(id, shown)));
+            let _ = DispatchQueue::main().after(when, move || with_edge(|edge| edge.fade(shown)));
         }
     }
 
     /// Fades the glow out, unless it was asked for again after call `shown`.
-    fn fade(&self, id: u32, shown: u64) {
+    fn fade(&self, shown: u64) {
         if self.shown.get() != shown {
             return;
         }
         let window = &self.window;
         let done = RcBlock::new(move || {
-            with_edge(id, |edge| {
+            with_edge(|edge| {
                 if edge.shown.get() == shown {
                     edge.window.orderOut(None);
                 }
@@ -170,43 +153,8 @@ impl Edge {
     }
 }
 
-/// The active displays with their bounds in the ports' space, main display first.
-fn displays() -> Vec<(u32, Rect)> {
-    let mut ids = [0u32; MAX_DISPLAYS];
-    let mut count = 0u32;
-    // SAFETY: `ids` has room for `MAX_DISPLAYS` ids and `count` is a valid pointer.
-    let error = unsafe { CGGetActiveDisplayList(MAX_DISPLAYS as u32, ids.as_mut_ptr(), &mut count) };
-    if error != CGError::Success {
-        return Vec::new();
-    }
-    ids.iter()
-        .take(count as usize)
-        .map(|&id| {
-            let CGRect { origin, size } = CGDisplayBounds(id);
-            (id, Rect { x: origin.x, y: origin.y, width: size.width, height: size.height })
-        })
-        .collect()
-}
-
-/// The display showing most of `frame`; the first one if none shows any of
-/// it, as for a minimised window.
-fn display_of(frame: Rect, displays: &[(u32, Rect)]) -> Option<(u32, Rect)> {
-    let shared = |bounds: Rect| {
-        let width = (frame.x + frame.width).min(bounds.x + bounds.width) - frame.x.max(bounds.x);
-        let height = (frame.y + frame.height).min(bounds.y + bounds.height) - frame.y.max(bounds.y);
-        width.max(0.0) * height.max(0.0)
-    };
-    let mut best = *displays.first()?;
-    for &display in &displays[1..] {
-        if shared(display.1) > shared(best.1) {
-            best = display;
-        }
-    }
-    Some(best)
-}
-
-/// A display's bounds in AppKit's space: the same x axis, y up from the
-/// bottom of the main display (see `overlay.rs`).
+/// A rectangle of the ports' space in AppKit's: the same x axis, y up from
+/// the bottom of the main display (see `overlay.rs`).
 fn appkit_frame(bounds: Rect, main_height: f64) -> CGRect {
     CGRect::new(
         CGPoint::new(bounds.x, main_height - bounds.y - bounds.height),
@@ -218,27 +166,12 @@ fn appkit_frame(bounds: Rect, main_height: f64) -> CGRect {
 mod tests {
     use super::*;
 
-    const MAIN: (u32, Rect) = (1, Rect { x: 0.0, y: 0.0, width: 1500.0, height: 900.0 });
-    /// To the right of the main display, its top 100 points higher.
-    const SIDE: (u32, Rect) = (2, Rect { x: 1500.0, y: -100.0, width: 1920.0, height: 1080.0 });
-
     #[test]
-    fn the_display_showing_most_of_the_window_is_lit() {
-        let displays = [MAIN, SIDE];
-        let window = |x| Rect { x, y: 100.0, width: 800.0, height: 600.0 };
-        assert_eq!(display_of(window(100.0), &displays), Some(MAIN));
-        assert_eq!(display_of(window(1600.0), &displays), Some(SIDE));
-        // Across both: 300 points on the main display, 500 on the other.
-        assert_eq!(display_of(window(1200.0), &displays), Some(SIDE));
-        // On neither, like a minimised window.
-        assert_eq!(display_of(window(-5000.0), &displays), Some(MAIN));
-        assert_eq!(display_of(window(100.0), &[]), None);
-    }
-
-    #[test]
-    fn display_bounds_are_flipped_at_the_main_display() {
-        let frame = |(_, bounds): (u32, Rect)| appkit_frame(bounds, 900.0);
-        assert_eq!(frame(MAIN), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1500.0, 900.0)));
-        assert_eq!(frame(SIDE), CGRect::new(CGPoint::new(1500.0, -80.0), CGSize::new(1920.0, 1080.0)));
+    fn rectangles_are_flipped_at_the_main_display() {
+        let frame = |x, y, width, height| appkit_frame(Rect { x, y, width, height }, 900.0);
+        // A window 100 points below the top of the main display.
+        assert_eq!(frame(200.0, 100.0, 800.0, 600.0), CGRect::new(CGPoint::new(200.0, 200.0), CGSize::new(800.0, 600.0)));
+        // On a display to the right whose top is 100 points higher.
+        assert_eq!(frame(1500.0, -100.0, 1920.0, 1080.0), CGRect::new(CGPoint::new(1500.0, -80.0), CGSize::new(1920.0, 1080.0)));
     }
 }

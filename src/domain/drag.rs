@@ -32,7 +32,7 @@ impl Session {
         }
         self.ensure_running()?;
         let window = self.allowed_window(policy, window_id)?;
-        self.glow(policy, Activity::Acting, Some(&window));
+        self.glow(policy, Activity::Acting, &window);
         // Both ends are checked before the window is brought forward.
         let outside = |end| move |error| if error == Error::PointOutside { Error::DragOutside(end) } else { error };
         let from_aim = self.aim(&window, Some(from)).map_err(outside("from"))?;

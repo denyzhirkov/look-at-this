@@ -56,7 +56,7 @@ impl Session {
     ) -> Result<String, Error> {
         self.ensure_running()?;
         let window = self.allowed_window(policy, window_id)?;
-        self.glow(policy, Activity::Acting, Some(&window));
+        self.glow(policy, Activity::Acting, &window);
         let handle = self.element(&window, reference)?;
         // The tree's value may be out of date; act only on what is there now.
         let state = self.ports.actions.control(handle).map_err(Error::System)?;

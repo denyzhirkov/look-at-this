@@ -44,7 +44,7 @@ impl Overlay for MacOverlay {
         DispatchQueue::main().exec_async(move || with_cursor(|cursor| cursor.show(point)));
     }
 
-    fn glow(&self, activity: Activity, at: Option<Rect>) {
+    fn glow(&self, activity: Activity, at: Rect) {
         glow::show(activity, at);
     }
 }

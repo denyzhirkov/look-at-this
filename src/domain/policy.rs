@@ -74,8 +74,8 @@ impl AccessPolicy {
         self.pace
     }
 
-    /// Whether the user wants the screen edges to glow while an agent is at
-    /// work on a window.
+    /// Whether the user wants what an agent may see of a window to glow
+    /// while it is at work there.
     pub fn activity_glow(&self) -> bool {
         self.activity_glow
     }

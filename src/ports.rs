@@ -402,14 +402,14 @@ pub trait Input: Send + Sync {
 /// What an agent is doing with a window, for [`Overlay::glow`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Activity {
-    /// Reading it: listing, observing, waiting, listing a menu.
+    /// Reading it: observing, waiting, listing a menu.
     Looking,
     /// Controlling it.
     Acting,
 }
 
 /// What the server draws over the screen so the user can see what the agent
-/// is doing: its own cursor and a glow along the screen edges. They are only
+/// is doing: its own cursor and a glow around what it may see. They are only
 /// pictures: they never receive input and never appear in screenshots the
 /// agent gets.
 pub trait Overlay: Send + Sync {
@@ -417,10 +417,10 @@ pub trait Overlay: Send + Sync {
     /// for long and never fails the action it accompanies.
     fn point_at(&self, point: Point);
 
-    /// Lights the edges of the display showing most of `at`, or of every
-    /// display, in the colour of the activity; the glow fades by itself soon
-    /// after the last call. Best effort, like [`Overlay::point_at`].
-    fn glow(&self, activity: Activity, at: Option<Rect>);
+    /// Outlines `at`, the part of the screen the agent may see, in the
+    /// colour of the activity; the glow lies inside it and fades by itself
+    /// soon after the last call. Best effort, like [`Overlay::point_at`].
+    fn glow(&self, activity: Activity, at: Rect);
 }
 
 /// The user's emergency stop for everything the agent does to their apps.

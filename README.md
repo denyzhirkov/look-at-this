@@ -29,9 +29,15 @@ has just built.
   "slow"` (about half as fast) or `humanize = "off"` (keys a few milliseconds
   apart, the pointer jumping to its target and back) at the top of
   `~/.config/look-at-this/config.toml`, above any `[visibility]` table.
-- **The glow.** While an agent is at work on a window, the edges of the screen
-  that window is on glow teal: faintly while the agent only looks (`observe`,
-  `wait_for`, `list_windows`, listing a `menu`), more strongly while it acts.
+- **The glow.** While an agent is at work on a window, a teal outline glows
+  around exactly the part of it the agent may see: the whole window, or less
+  the title bar, the strips or everything but the page that you hide (see
+  below). It is faint while the agent only looks (`observe`, `wait_for`,
+  listing a `menu`) and stronger while it acts. Where the title bar or the
+  page is, the server learns when it reads the window, so an action before
+  the first `observe` outlines the window less your strips. `list_windows`
+  shows nothing of any window and lights nothing. There is one outline: it
+  is around the window of the latest call.
   It fades about two seconds after the agent's last call. Like the cursor it
   is only a picture. To turn it off, put `activity_glow = false` at the top of
   `~/.config/look-at-this/config.toml`, above any `[visibility]` table.

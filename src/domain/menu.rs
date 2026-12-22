@@ -71,7 +71,7 @@ impl Session {
         // only once the path turns out to end at an item to press, or before
         // the user is asked whether menus they hide may be used.
         let window = self.menu_window(policy, window_id, cancelled)?;
-        self.glow(policy, Activity::Looking, Some(&window));
+        self.glow(policy, Activity::Looking, &window);
         let mut steps = Vec::new();
         let mut chosen: Vec<MenuItem> = Vec::new();
         let mut items = self.menu_items(&window, &steps, &chosen)?;
@@ -132,7 +132,7 @@ impl Session {
         // Right before the press: the menus were read meanwhile, which takes
         // time, and that is when a user reaches for the stop.
         self.ensure_running()?;
-        self.glow(policy, Activity::Acting, Some(window));
+        self.glow(policy, Activity::Acting, window);
         let path = path_text(chosen);
         if !self.ports.actions.press_menu_item(window.pid, steps).map_err(Error::System)? {
             return Err(Error::MenuChanged(path));

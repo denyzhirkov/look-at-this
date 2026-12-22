@@ -422,13 +422,18 @@ pub(super) struct State {
     /// The window, scale and visibility of the latest whole-window observe:
     /// the pixel space in which the agent gives x,y.
     pub(super) view: Option<(u32, Viewport, Visibility)>,
+    /// By window id: the process, the visibility and the visible region
+    /// (window-relative) of the latest read of each window's tree. Only for
+    /// the glow, which outlines it; unlike the snapshot it outlives later
+    /// reads of this and other windows.
+    read_regions: HashMap<u32, (i32, Visibility, Rect)>,
 }
 
 impl Session {
     /// `first_element_id` should differ between server runs, so that a ref an
     /// agent kept from a previous run is unlikely to name a new element.
     pub fn new(ports: Ports, first_element_id: u64) -> Self {
-        let state = State { snapshot: None, next_element_id: first_element_id, view: None };
+        let state = State { snapshot: None, next_element_id: first_element_id, view: None, read_regions: HashMap::new() };
         Self { ports, state: Mutex::new(state), hidden_actions: Mutex::new(HashMap::new()), asking: Mutex::new(()) }
     }
 
@@ -471,13 +476,12 @@ impl Session {
                 ListedWindow { frontmost: front == Some(window.pid), window, thumbnail }
             })
             .collect();
-        self.glow(policy, Activity::Looking, None);
         Ok(listed)
     }
 
     pub fn observe(&self, policy: &AccessPolicy, request: ObserveRequest) -> Result<Observation, Error> {
         let seen = self.allowed(policy, request.window_id)?;
-        self.glow(policy, Activity::Looking, Some(&seen.window));
+        let lit = self.glow_seen(policy, &seen);
         if request.screenshot == Shot::Region {
             return self.zoom(&seen, &request);
         }
@@ -497,6 +501,7 @@ impl Session {
             let region = inset_region(width, height, seen.visibility.insets).ok_or(Error::NothingVisible)?;
             (fit(region), None, String::new())
         };
+        self.glow_read(policy, &seen, lit, viewport.region);
 
         let png = match (request.screenshot, no_image) {
             // The tree is still worth having, and is already the snapshot.
@@ -548,7 +553,7 @@ impl Session {
             let seen = self.allowed(policy, request.window_id)?;
             let window = &seen.window;
             // On every poll, so the glow lasts as long as the wait.
-            self.glow(policy, Activity::Looking, Some(window));
+            let lit = self.glow_seen(policy, &seen);
             // The scale of the agent's last screenshot of this window, so its
             // x,y keep pointing at the same places, over what is visible now.
             let view = self.state.lock().unwrap().view;
@@ -563,6 +568,9 @@ impl Session {
                 read => Some(read?),
             };
             no_content = read.is_none();
+            if let Some(read) = &read {
+                self.glow_read(policy, &seen, lit, read.viewport.region);
+            }
             if let Some(TreeRead { viewport, text: Some(tree), .. }) = read {
                 self.state.lock().unwrap().view = Some((window.id, viewport, seen.visibility));
                 return Ok(header(window, &viewport, seen.visibility) + &tree);
@@ -612,6 +620,7 @@ impl Session {
             Hidden::NoContent => Error::NoContent,
             Hidden::TooSmall => Error::NothingVisible,
         })?;
+        state.read_regions.insert(window.id, (window.pid, seen.visibility, redacted.region));
         let viewport = viewport(redacted.region);
         let read = TreeRead { viewport, no_image: redacted.no_image, text: None };
         let origin = (window.frame.x, window.frame.y);
@@ -702,12 +711,60 @@ impl Session {
         snapshot.shown.region.map_err(no_image_error)
     }
 
-    /// Lets the user see that an agent is at work on a window, or with none
-    /// on all of them, unless they turned that off. Called once the policy
-    /// has allowed the window, so a refused call lights nothing.
-    pub(super) fn glow(&self, policy: &AccessPolicy, activity: Activity, window: Option<&WindowInfo>) {
+    /// Lets the user see that an agent is at work on a window, unless they
+    /// turned that off: outlines the part of it the agent may see, or, where
+    /// only a read of its tree would tell, the window less the strips the
+    /// user hides. Called once the policy has allowed the window, so a
+    /// refused call lights nothing.
+    pub(super) fn glow(&self, policy: &AccessPolicy, activity: Activity, window: &WindowInfo) {
+        let Some(bundle_id) = window.bundle_id.as_deref() else { return };
+        let visibility = policy.visibility(bundle_id);
+        let region = self
+            .seen_region(window, visibility)
+            .or_else(|| inset_region(window.frame.width, window.frame.height, visibility.insets));
+        if let Some(region) = region {
+            self.light(policy, activity, window, region);
+        }
+    }
+
+    /// The glow of a look at a window, before its tree is read: lit only
+    /// where what the agent may see is known already. Returns what was lit.
+    fn glow_seen(&self, policy: &AccessPolicy, seen: &Seen) -> Option<Rect> {
+        let region = self.seen_region(&seen.window, seen.visibility)?;
+        self.light(policy, Activity::Looking, &seen.window, region);
+        Some(region)
+    }
+
+    /// The glow of a look at a window whose read found `region` visible,
+    /// unless [`Session::glow_seen`] lit just that.
+    fn glow_read(&self, policy: &AccessPolicy, seen: &Seen, lit: Option<Rect>, region: Rect) {
+        if lit != Some(region) {
+            self.light(policy, Activity::Looking, &seen.window, region);
+        }
+    }
+
+    /// The part of the window the agent may see, in window-relative points,
+    /// as far as it is known without reading the tree: the window less the
+    /// user's strips when nothing else is hidden, else what the latest read
+    /// of its tree found under this visibility, within the strips of the
+    /// window as it is now.
+    fn seen_region(&self, window: &WindowInfo, visibility: Visibility) -> Option<Rect> {
+        let inset = inset_region(window.frame.width, window.frame.height, visibility.insets)?;
+        match visibility.level {
+            Level::Full => Some(inset),
+            Level::Title | Level::Content => {
+                let read = self.state.lock().unwrap().read_regions.get(&window.id).copied();
+                let (_, _, region) = read.filter(|&(pid, read_under, _)| (pid, read_under) == (window.pid, visibility))?;
+                intersect(region, inset)
+            }
+        }
+    }
+
+    /// Outlines `region` of the window, given in window-relative points.
+    fn light(&self, policy: &AccessPolicy, activity: Activity, window: &WindowInfo, region: Rect) {
         if policy.activity_glow() {
-            self.ports.overlay.glow(activity, window.map(|w| w.frame));
+            let at = Rect { x: window.frame.x + region.x, y: window.frame.y + region.y, ..region };
+            self.ports.overlay.glow(activity, at);
         }
     }
 
@@ -994,17 +1051,15 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_glows_for_allowed_windows_unless_the_user_turned_it_off() {
+    fn what_the_agent_may_see_glows_unless_the_user_turned_it_off() {
         let (session, fake) = session();
         let glows = || std::mem::take(&mut *fake.glows.lock().unwrap());
         let frame = session.list_windows(&policy()).unwrap()[0].window.frame;
+        assert_eq!(glows(), [], "a list shows nothing of any window");
         session.observe(&policy(), request(1, Shot::None, None)).unwrap();
         let button = At::Element("e2".to_string());
         session.click(&policy(), 1, &button, Button::Left, false, Mode::Auto, &|| false).unwrap();
-        assert_eq!(
-            glows(),
-            [(Activity::Looking, None), (Activity::Looking, Some(frame)), (Activity::Acting, Some(frame))]
-        );
+        assert_eq!(glows(), [(Activity::Looking, frame), (Activity::Acting, frame)]);
 
         // A window the agent may not see lights nothing.
         assert!(session.observe(&policy(), request(2, Shot::None, None)).is_err());
@@ -1020,6 +1075,68 @@ mod tests {
         session.observe(&quiet, request(1, Shot::None, None)).unwrap();
         session.activate(&quiet, 1).unwrap();
         assert_eq!(glows(), []);
+    }
+
+    #[test]
+    fn the_glow_outlines_only_what_the_user_lets_the_agent_see() {
+        let (session, fake) = session_with(browser());
+        let glows = || std::mem::take(&mut *fake.glows.lock().unwrap());
+        let frame = session.list_windows(&policy()).unwrap()[0].window.frame;
+        let part = |x: f64, y: f64, width: f64, height: f64| Rect { x: frame.x + x, y: frame.y + y, width, height };
+
+        // Strips alone are known from the window's frame.
+        let strips = insets(Level::Full, 0.0, 0.05, 0.0);
+        session.activate(&strips, 1).unwrap();
+        session.observe(&strips, request(1, Shot::None, None)).unwrap();
+        let below_strip = part(0.0, 50.0, 2000.0, 950.0);
+        assert_eq!(glows(), [(Activity::Acting, below_strip), (Activity::Looking, below_strip)]);
+
+        // Where the title bar ends, only a read of the tree tells: until
+        // then an action outlines the window, and a look waits for the read.
+        let title = level(Level::Title);
+        let below_bar = part(0.0, 22.0, 2000.0, 978.0);
+        session.activate(&title, 1).unwrap();
+        session.observe(&title, request(1, Shot::None, None)).unwrap();
+        session.activate(&title, 1).unwrap();
+        session.observe(&title, request(1, Shot::None, None)).unwrap();
+        assert_eq!(
+            glows(),
+            [
+                (Activity::Acting, frame),
+                (Activity::Looking, below_bar),
+                (Activity::Acting, below_bar),
+                (Activity::Looking, below_bar),
+            ]
+        );
+
+        // A screenshot alone keeps no snapshot; the page is outlined all the
+        // same, and stays known to the actions after it.
+        let content = level(Level::Content);
+        let page = part(0.0, 150.0, 2000.0, 850.0);
+        let mut screenshot_only = request(1, Shot::Window, None);
+        screenshot_only.tree = false;
+        session.observe(&content, screenshot_only).unwrap();
+        session.activate(&content, 1).unwrap();
+        assert_eq!(glows(), [(Activity::Looking, page), (Activity::Acting, page)]);
+
+        // So it does after a wait whose reads were all turned down.
+        let timed_out = session.wait_for(&content, wait(1, "Nowhere", false), Duration::ZERO, Duration::ZERO, &|| false);
+        assert!(matches!(timed_out, Err(Error::WaitTimedOut { .. })));
+        session.activate(&content, 1).unwrap();
+        assert_eq!(glows(), [(Activity::Looking, page), (Activity::Acting, page)]);
+
+        // What was read under another visibility says nothing about this one.
+        session.activate(&title, 1).unwrap();
+        assert_eq!(glows(), [(Activity::Acting, frame)]);
+    }
+
+    #[test]
+    fn the_glow_follows_the_window_an_activation_brings_forward() {
+        let (session, fake) = session_with(Fake { resized_on_activate: Some((1000.0, 500.0)), ..Fake::default() });
+        let before = session.list_windows(&policy()).unwrap()[0].window.frame;
+        session.activate(&policy(), 1).unwrap();
+        let after = Rect { width: 1000.0, height: 500.0, ..before };
+        assert_eq!(*fake.glows.lock().unwrap(), [(Activity::Acting, after)]);
     }
 
     #[test]
