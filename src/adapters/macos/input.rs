@@ -152,7 +152,7 @@ impl Input for MacInput {
         };
         let target = CGPoint::new(point.x, point.y);
         // Every event exists before the first is posted, so a failure cannot
-        // leave a button held down or the pointer away from where it was.
+        // leave a button held down or the pointer moved for nothing.
         let moves = Moves::new(target, pace)?;
         let presses = (1..=count)
             .map(|click| Ok((mouse(down, target, which, click)?, mouse(up, target, which, click)?)))
@@ -160,18 +160,19 @@ impl Input for MacInput {
         if !topmost(window_id, target) {
             return Ok(false);
         }
-        Ok(moves.around(|| {
-            for (down, up) in &presses {
-                // Moving the pointer can reveal the Dock, a menu bar or a
-                // popover, and a banner can arrive at any time.
-                if !topmost(window_id, target) {
-                    return false;
-                }
-                post(down);
-                post(up);
+        moves.go();
+        for (down, up) in &presses {
+            // Moving the pointer can reveal the Dock, a menu bar or a
+            // popover, and a banner can arrive at any time.
+            if !topmost(window_id, target) {
+                // What the hover revealed would stay in the way of the next try.
+                moves.go_back();
+                return Ok(false);
             }
-            true
-        }))
+            post(down);
+            post(up);
+        }
+        Ok(true)
     }
 
     fn scroll(&self, window_id: u32, point: Point, dx: i32, dy: i32, pace: Pace) -> PortResult<bool> {
@@ -319,16 +320,26 @@ impl Moves {
         Ok(Self { there: moves(original, target)?, back: moves(target, original)? })
     }
 
-    /// Runs `act` with the pointer at the target, then always puts it back.
-    fn around<T>(&self, act: impl FnOnce() -> T) -> T {
+    /// Moves the pointer to the target and lets what the hover shows appear.
+    fn go(&self) {
         for step in &self.there {
             post(step);
         }
         sleep(HOVER_SETTLE);
-        let done = act();
+    }
+
+    /// Moves the pointer from the target back to where it was.
+    fn go_back(&self) {
         for step in &self.back {
             post(step);
         }
+    }
+
+    /// Runs `act` with the pointer at the target, then always puts it back.
+    fn around<T>(&self, act: impl FnOnce() -> T) -> T {
+        self.go();
+        let done = act();
+        self.go_back();
         done
     }
 }

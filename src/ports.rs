@@ -325,10 +325,10 @@ pub enum DragUndo {
 #[serde(rename_all = "lowercase")]
 pub enum Pace {
     /// As fast as apps take it: keys a few milliseconds apart, the pointer
-    /// jumping to its target and back.
+    /// jumping to its target.
     Off,
     /// At a person's speed, so the user can follow it: keys unevenly apart,
-    /// the pointer gliding along a slightly bent path, there and back.
+    /// the pointer gliding along a slightly bent path.
     #[default]
     Natural,
     /// Like `Natural`, about half as fast.
@@ -340,8 +340,8 @@ pub trait Input: Send + Sync {
     /// Brings the app, and that window of it, to the front. Returns once it
     /// is frontmost (at once if it already is); fails if it does not get there.
     fn activate(&self, pid: i32, window_id: u32) -> PortResult<()>;
-    /// Clicks at `point` with the real pointer, then puts the pointer back,
-    /// moving it both ways as `pace` says.
+    /// Clicks at `point` with the real pointer, moving it there as `pace`
+    /// says, and leaves it there. A refused click puts the pointer back.
     ///
     /// Returns `Ok(false)` and stops clicking unless `window_id` is the topmost
     /// window at that point, counting every app and system layer (menus,

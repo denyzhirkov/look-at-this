@@ -15,19 +15,20 @@ has just built.
 - **Acting.** Every action first tries accessibility (press a button, put text
   into a field), which does not move your pointer or change focus. If the
   element cannot do that, the server falls back to real input: it brings the
-  app to the front, clicks with the real pointer and puts the pointer back.
+  app to the front and clicks with the real pointer. The pointer stays where it
+  clicked; after a scroll, a drag or a refused click it goes back.
   Each result says which way the action was delivered.
 - **The agent's cursor.** A teal arrow is drawn where each action lands, so
   you can see what the agent is doing. It is only a picture: clicks pass
   through it and it never appears in the agent's screenshots.
 - **A human pace.** Real input goes at a person's speed, so you can follow it:
   keys 50 to 110 ms apart and unevenly, the pointer gliding along a slightly
-  bent path to its target and back to where you had it, drags and scrolls in
-  small uneven steps. Only the first 200 characters of a text are typed that
+  bent path to its target (and, after a scroll or a drag, back to where you had
+  it), drags and scrolls in small uneven steps. Only the first 200 characters of a text are typed that
   way; the rest goes fast. Actions delivered through accessibility use neither
   the pointer nor the keyboard and stay instant. To change it, put `humanize =
   "slow"` (about half as fast) or `humanize = "off"` (keys a few milliseconds
-  apart, the pointer jumping to its target and back) at the top of
+  apart, the pointer jumping to its target) at the top of
   `~/.config/look-at-this/config.toml`, above any `[visibility]` table.
 - **The glow.** While an agent is at work on a window, a teal outline glows
   around exactly the part of it the agent may see: the whole window, or less
