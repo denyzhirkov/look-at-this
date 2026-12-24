@@ -10,7 +10,7 @@ use std::fmt::Write;
 use crate::domain::policy::AccessPolicy;
 use crate::domain::session::{Error, Session};
 use crate::domain::snapshot::one_line;
-use crate::ports::{Activity, MenuItem, MenuKind, MenuStep, Modifiers, Point, WindowInfo};
+use crate::ports::{Activity, Gesture, MenuItem, MenuKind, MenuStep, Modifiers, Point, WindowInfo};
 
 /// Where a wanted title is among a list of titles.
 #[derive(Debug, PartialEq)]
@@ -138,7 +138,7 @@ impl Session {
             return Err(Error::MenuChanged(path));
         }
         let title = chosen[0].frame.map(|f| Point { x: f.x + f.width / 2.0, y: f.y + f.height / 2.0 });
-        self.show_cursor(title);
+        self.show_cursor(title, Gesture::Menu);
         Ok(format!(
             "pressed {path} in the menu bar of {} through accessibility; the pointer was not used",
             one_line(&window.app_name)

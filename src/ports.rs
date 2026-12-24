@@ -408,14 +408,26 @@ pub enum Activity {
     Acting,
 }
 
+/// What the agent just did, as the hint beside its cursor names it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gesture {
+    Click { button: Button, double: bool },
+    Scroll,
+    Drag,
+    Type,
+    SetValue,
+    Menu,
+}
+
 /// What the server draws over the screen so the user can see what the agent
 /// is doing: its own cursor and a glow around what it may see. They are only
 /// pictures: they never receive input and never appear in screenshots the
 /// agent gets.
 pub trait Overlay: Send + Sync {
-    /// Shows the cursor acting at a screen point. Best effort: never blocks
-    /// for long and never fails the action it accompanies.
-    fn point_at(&self, point: Point);
+    /// Shows the cursor acting at a screen point, with a hint naming the
+    /// gesture. Best effort: never blocks for long and never fails the
+    /// action it accompanies.
+    fn point_at(&self, point: Point, gesture: Gesture);
 
     /// Outlines `at`, the part of the screen the agent may see, in the
     /// colour of the activity; the glow lies inside it and fades by itself

@@ -3,7 +3,7 @@
 use crate::domain::actions::{Aim, At};
 use crate::domain::policy::AccessPolicy;
 use crate::domain::session::{Error, Session};
-use crate::ports::{Activity, DragCancel, DragOutcome, DragUndo, Point, Rect};
+use crate::ports::{Activity, DragCancel, DragOutcome, DragUndo, Gesture, Point, Rect};
 
 /// One end of a drag from its tool parameters: `ref`, or `x` with `y`.
 /// `end` names the end in the error.
@@ -64,8 +64,8 @@ impl Session {
         let stop = || self.ports.pause.is_paused();
         match self.input()?.drag(window.pid, window.id, start, end, policy.pace(), &stop).map_err(Error::System)? {
             DragOutcome::Dropped => {
-                self.ports.overlay.point_at(start);
-                self.ports.overlay.point_at(end);
+                self.ports.overlay.point_at(start, Gesture::Drag);
+                self.ports.overlay.point_at(end, Gesture::Drag);
                 Ok(format!("dragged with the real pointer; {} was brought to the front", window.app_name))
             }
             DragOutcome::NotOnTop => Err(Error::DragNotStarted),

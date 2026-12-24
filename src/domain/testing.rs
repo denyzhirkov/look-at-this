@@ -8,9 +8,9 @@ use crate::domain::session::{Ports, Session};
 use crate::domain::session::{ObserveRequest, Shot};
 use crate::domain::visibility::Visibility;
 use crate::ports::{
-    Activity, Button, ControlState, DragCancel, DragOutcome, DragUndo, ElementHandle, HiddenActionConsent, Input, KeyCombo, LiveValue, MenuChoice, MenuItem, MenuKind, MenuOption, MenuStep,
-    Overlay, Pace, Pause, Point, PortResult, Rect, ScreenCapture, UiAction, UiActions, UiNode, UiTree, UiTreeSnapshot,
-    WindowInfo, WindowSource,
+    Activity, Button, ControlState, DragCancel, DragOutcome, DragUndo, ElementHandle, Gesture, HiddenActionConsent,
+    Input, KeyCombo, LiveValue, MenuChoice, MenuItem, MenuKind, MenuOption, MenuStep, Overlay, Pace, Pause, Point,
+    PortResult, Rect, ScreenCapture, UiAction, UiActions, UiNode, UiTree, UiTreeSnapshot, WindowInfo, WindowSource,
 };
 
 /// Four windows: 1 TextEdit (allowed), 2 Notes (not allowed), 3 Terminal
@@ -44,6 +44,8 @@ pub struct Fake {
     pub pause_once_typing: bool,
     /// Where the agent's cursor was shown, in order.
     pub pointed: Mutex<Vec<Point>>,
+    /// The gesture of each entry of `pointed`.
+    pub gestures: Mutex<Vec<Gesture>>,
     /// Each glow, with the part of the screen it outlines, in order.
     pub glows: Mutex<Vec<(Activity, Rect)>>,
     /// Every action and real-input call, in order.
@@ -468,8 +470,9 @@ fn paced(pace: Pace) -> &'static str {
 }
 
 impl Overlay for Fake {
-    fn point_at(&self, point: Point) {
+    fn point_at(&self, point: Point, gesture: Gesture) {
         self.pointed.lock().unwrap().push(point);
+        self.gestures.lock().unwrap().push(gesture);
     }
 
     fn glow(&self, activity: Activity, at: Rect) {

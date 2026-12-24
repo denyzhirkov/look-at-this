@@ -19,13 +19,14 @@ has just built.
   clicked; after a scroll, a drag or a refused click it goes back.
   Each result says which way the action was delivered.
 - **The agent's cursor.** A teal arrow is drawn where each action lands, so
-  you can see what the agent is doing. It is only a picture: clicks pass
-  through it and it never appears in the agent's screenshots.
+  you can see what the agent is doing, with a small hint beside it that names
+  the action: "Left click", "Right click", "Scroll" and so on. Both are only
+  pictures: clicks pass through them and they never appear in the agent's screenshots.
 - **A human pace.** Real input goes at a person's speed, so you can follow it:
   keys 50 to 110 ms apart and unevenly, the pointer gliding along a slightly
   bent path to its target (and, after a scroll or a drag, back to where you had
-  it), drags and scrolls in small uneven steps. Only the first 200 characters of a text are typed that
-  way; the rest goes fast. Actions delivered through accessibility use neither
+  it), drags and scrolls in small uneven steps. Only the first 200 characters
+  of a text are typed that way; the rest goes fast. Actions delivered through accessibility use neither
   the pointer nor the keyboard and stay instant. To change it, put `humanize =
   "slow"` (about half as fast) or `humanize = "off"` (keys a few milliseconds
   apart, the pointer jumping to its target) at the top of

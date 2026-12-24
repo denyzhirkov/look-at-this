@@ -8,7 +8,7 @@ use crate::domain::snapshot::one_line;
 use crate::domain::viewport::{clamp_to_window, intersect};
 use crate::domain::visibility::Visibility;
 use crate::ports::{
-    Activity, Button, ElementHandle, Input, Key, KeyCombo, Modifiers, Pace, Point, Rect, UiAction, WindowInfo,
+    Activity, Button, ElementHandle, Gesture, Input, Key, KeyCombo, Modifiers, Pace, Point, Rect, UiAction, WindowInfo,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,7 +92,7 @@ impl Session {
             };
             let cursor = self.cursor_point(&window, handle);
             if self.ports.actions.perform(handle, action).map_err(Error::System)? {
-                self.show_cursor(cursor);
+                self.show_cursor(cursor, Gesture::Click { button, double });
                 return Ok(format!("{done} {reference} through accessibility; the pointer was not used"));
             }
         }
@@ -127,7 +127,7 @@ impl Session {
                     .insert_text(handle, text, replace)
                     .map_err(Error::System)?;
                 if inserted {
-                    self.show_cursor(cursor);
+                    self.show_cursor(cursor, Gesture::Type);
                     return Ok(format!(
                         "put the text into {reference} through accessibility; the keyboard was not used"
                     ));
@@ -196,7 +196,7 @@ impl Session {
         if !self.input()?.scroll(window.id, point, dx, dy, policy.pace()).map_err(Error::System)? {
             return Err(Error::Covered);
         }
-        self.ports.overlay.point_at(point);
+        self.ports.overlay.point_at(point, Gesture::Scroll);
         Ok(format!("scrolled; {} was brought to the front", window.app_name))
     }
 
@@ -251,16 +251,16 @@ impl Session {
     }
 
     /// The cursor marks delivered actions only, so it is shown afterwards.
-    pub(super) fn show_cursor(&self, point: Option<Point>) {
+    pub(super) fn show_cursor(&self, point: Option<Point>, gesture: Gesture) {
         if let Some(point) = point {
-            self.ports.overlay.point_at(point);
+            self.ports.overlay.point_at(point, gesture);
         }
     }
 
     fn real_click(&self, window: &WindowInfo, point: Point, button: Button, count: u8, pace: Pace) -> Result<(), Error> {
         match self.input()?.click(window.id, point, button, count, pace).map_err(Error::System)? {
             true => {
-                self.ports.overlay.point_at(point);
+                self.ports.overlay.point_at(point, Gesture::Click { button, double: count > 1 });
                 Ok(())
             }
             // The port re-checks before each press, so a refused double click
@@ -411,6 +411,21 @@ mod tests {
         let _ = session.click(&policy(), 1, &save(), Button::Left, false, Mode::Background, &|| false);
         let _ = session.click(&policy(), 2, &save(), Button::Left, false, Mode::Auto, &|| false);
         assert!(fake.pointed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_hint_names_what_was_done() {
+        let left = Gesture::Click { button: Button::Left, double: false };
+        let right = Gesture::Click { button: Button::Right, double: false };
+        for accessible in [true, false] {
+            let (session, fake) = observed(Fake { accessible, ..Fake::default() });
+            session.click(&policy(), 1, &save(), Button::Left, false, Mode::Auto, &|| false).unwrap();
+            session.click(&policy(), 1, &save(), Button::Right, false, Mode::Auto, &|| false).unwrap();
+            session.click(&policy(), 1, &save(), Button::Left, true, Mode::Auto, &|| false).unwrap();
+            session.scroll(&policy(), 1, None, 0, 3, &|| false).unwrap();
+            let double = Gesture::Click { button: Button::Left, double: true };
+            assert_eq!(*fake.gestures.lock().unwrap(), [left, right, double, Gesture::Scroll]);
+        }
     }
 
     #[test]

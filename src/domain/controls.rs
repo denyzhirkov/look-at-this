@@ -7,7 +7,7 @@ use crate::domain::menu::{Found, find_title};
 use crate::domain::policy::AccessPolicy;
 use crate::domain::session::{Error, Session};
 use crate::domain::snapshot::one_line;
-use crate::ports::{Activity, ControlState, ElementHandle, LiveValue, MenuChoice, MenuOption, UiAction};
+use crate::ports::{Activity, ControlState, ElementHandle, Gesture, LiveValue, MenuChoice, MenuOption, UiAction};
 
 const TOGGLE_ACCEPTS: &str = "\"on\" or \"off\"";
 const RADIO_ACCEPTS: &str =
@@ -71,7 +71,7 @@ impl Session {
             Kind::Popup => self.set_popup(handle, reference, &state, value)?,
         };
         if delivered {
-            self.show_cursor(cursor);
+            self.show_cursor(cursor, Gesture::SetValue);
         }
         Ok(done)
     }
